@@ -180,7 +180,20 @@ func uiJSONErr(w http.ResponseWriter, code int, msg string) {
 func (u *uiServer) handleState(w http.ResponseWriter, _ *http.Request) {
 	id, _, _, m, err := loadState(u.dataDir)
 	if err != nil {
-		uiJSON(w, http.StatusOK, map[string]any{"enrolled": false, "hub_addr": u.hubAddr})
+		defHub := u.hubAddr
+		if defHub == "" {
+			defHub = core.DetectAdvertiseIP() + ":8443"
+		}
+		defPin := ""
+		if hubID, herr := core.LoadIdentityKey(filepath.Join(u.dataDir, "hubdata", "hub.key")); herr == nil {
+			defPin = hubID.DeviceID
+		}
+		uiJSON(w, http.StatusOK, map[string]any{
+			"enrolled":        false,
+			"hub_addr":        u.hubAddr,
+			"default_hub":     defHub,
+			"default_hub_pin": defPin,
+		})
 		return
 	}
 	seenMap := make(map[string]core.DeviceSeenInfo)

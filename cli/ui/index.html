@@ -225,6 +225,10 @@ async function refreshState(){
     state = await api('/api/state');
     document.getElementById('hubStatus').textContent = state.enrolled ? ('Hub: ' + state.hub_addr) : 'Not enrolled';
     if(!state.enrolled){
+      if(state.default_hub && !cgHub.value) cgHub.value = state.default_hub;
+      if(state.default_hub_pin && !cgPin.value) cgPin.value = state.default_hub_pin;
+      if(state.default_hub && !jgHub.value) jgHub.value = state.default_hub;
+      if(state.default_hub_pin && !jgPin.value) jgPin.value = state.default_hub_pin;
       showView('setup');
       return;
     }
