@@ -451,6 +451,10 @@ func RemoteDownload(ctx context.Context, conn Conn, vpath, destPath string) (int
 // RemoteUpload uploads srcPath to remotePath on conn using resumable chunked transfers.
 // If stopAfterChunks > 0, it stops early (used by tests to simulate mid-transfer disconnect).
 func RemoteUpload(ctx context.Context, conn Conn, srcPath, remotePath string, chunkSize uint32, overwrite bool, stopAfterChunks int) (int, error) {
+	return remoteUpload(ctx, conn, srcPath, remotePath, chunkSize, overwrite, stopAfterChunks, nil)
+}
+
+func remoteUpload(ctx context.Context, conn Conn, srcPath, remotePath string, chunkSize uint32, overwrite bool, stopAfterChunks int, corruptOnce func(idx uint32, chunk []byte) []byte) (int, error) {
 	if chunkSize == 0 {
 		chunkSize = Phase0ChunkSize
 	}
@@ -522,25 +526,41 @@ func RemoteUpload(ctx context.Context, conn Conn, srcPath, remotePath string, ch
 		}
 		chunk := buf[:n]
 		csum := sha256.Sum256(chunk)
-		creq, _ := json.Marshal(fileRPCReq{
-			Op:     "write_chunk",
-			Index:  idx,
-			Data:   chunk,
-			SHA256: hex.EncodeToString(csum[:]),
-		})
-		if err := WriteFrame(s, creq, MaxFileFrameBytes); err != nil {
-			return sentNow, err
-		}
-		crb, err := ReadFrame(s, MaxControlFrameBytes)
-		if err != nil {
-			return sentNow, err
-		}
-		var cresp fileRPCResp
-		if err := json.Unmarshal(crb, &cresp); err != nil || !cresp.OK {
+		wantSumHex := hex.EncodeToString(csum[:])
+
+		var uploaded bool
+		for attempt := range 3 {
+			sendData := chunk
+			if attempt == 0 && corruptOnce != nil {
+				sendData = corruptOnce(idx, chunk)
+			}
+			creq, _ := json.Marshal(fileRPCReq{
+				Op:     "write_chunk",
+				Index:  idx,
+				Data:   sendData,
+				SHA256: wantSumHex,
+			})
+			if err := WriteFrame(s, creq, MaxFileFrameBytes); err != nil {
+				return sentNow, err
+			}
+			crb, err := ReadFrame(s, MaxControlFrameBytes)
 			if err != nil {
 				return sentNow, err
 			}
-			return sentNow, errors.New(cresp.Error)
+			var cresp fileRPCResp
+			if err := json.Unmarshal(crb, &cresp); err != nil {
+				return sentNow, err
+			}
+			if cresp.OK {
+				uploaded = true
+				break
+			}
+			if cresp.Error != "chunk hash mismatch" {
+				return sentNow, errors.New(cresp.Error)
+			}
+		}
+		if !uploaded {
+			return sentNow, errors.New("chunk hash mismatch after retries")
 		}
 		sentNow++
 		if stopAfterChunks > 0 && sentNow >= stopAfterChunks {
