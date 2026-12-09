@@ -16,6 +16,7 @@ meshhub
 meshhub.exe
 meshhub-linux
 *.exe
+*.exe~
 *.aar
 
 # Received / test transfer files
