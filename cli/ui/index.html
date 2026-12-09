@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MyMesh — Encrypted Device Mesh</title>
+<style>
+  :root[data-theme="dark"] {
+    --bg: #0D1117; --surface: #161B22; --surface2: #1C222B; --border: #262C36;
+    --text: #F1F5F9; --muted: #94A3B8; --primary: #10B981; --secondary: #22D3EE;
+    --warn-bg: #2A1F0D; --warn-fg: #F59E0B; --danger: #EF4444; --offline: #64748B;
+  }
+  :root[data-theme="light"] {
+    --bg: #F8FAFC; --surface: #FFFFFF; --surface2: #F1F5F9; --border: #E2E8F0;
+    --text: #0F172A; --muted: #475569; --primary: #059669; --secondary: #0891B2;
+    --warn-bg: #FEF3C7; --warn-fg: #B45309; --danger: #DC2626; --offline: #64748B;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--text);display:flex;height:100vh;overflow:hidden}
+  .mono{font-family:"JetBrains Mono",Consolas,monospace;font-size:12px}
+  .sidebar{width:240px;background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:18px 14px;gap:6px}
+  .brand{font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:space-between;padding:4px 8px 14px}
+  .brand span{color:var(--primary)}
+  .nav-btn{background:none;border:none;color:var(--muted);text-align:left;padding:10px 12px;border-radius:8px;cursor:pointer;font-size:14px;font-weight:500}
+  .nav-btn:hover{background:var(--surface2);color:var(--text)}
+  .nav-btn.active{background:rgba(16,185,129,0.14);color:var(--primary);font-weight:600}
+  .hub-pill{margin-top:auto;padding:10px 12px;border:1px solid var(--border);border-radius:8px;font-size:12px;color:var(--muted)}
+  .main{flex:1;overflow:auto;padding:24px 28px}
+  .topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;gap:12px;flex-wrap:wrap}
+  .btn{background:var(--primary);color:#fff;border:none;padding:9px 14px;border-radius:8px;cursor:pointer;font-weight:600;font-size:13px}
+  .btn.sec{background:var(--surface2);color:var(--text);border:1px solid var(--border)}
+  .btn.cyan{background:rgba(34,211,238,0.14);color:var(--secondary);border:1px solid rgba(34,211,238,0.35)}
+  .btn.danger{background:rgba(239,68,68,0.15);color:var(--danger);border:1px solid rgba(239,68,68,0.4)}
+  .banner{background:var(--warn-bg);color:var(--warn-fg);padding:10px 14px;border-radius:8px;margin-bottom:18px;font-size:13px;font-weight:500;display:none}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .dot{width:9px;height:9px;border-radius:50%;display:inline-block;margin-right:6px}
+  .dot.on{background:var(--primary)} .dot.off{background:var(--offline)}
+  .chips{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+  input,select{width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--border);background:var(--surface2);color:var(--text);margin:5px 0 11px;font-size:13px}
+  label{font-size:12px;color:var(--muted);font-weight:600}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:10px 8px;border-bottom:1px solid var(--border);text-align:left}
+  th{color:var(--muted);font-weight:600}
+  .view{display:none} .view.active{display:block}
+  .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,0.65);display:none;align-items:center;justify-content:center;padding:20px;z-index:50}
+  .modal{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:22px;max-width:480px;width:100%}
+  .status-msg{font-size:13px;color:var(--secondary);margin-top:8px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<aside class="sidebar">
+  <div class="brand"><div><span>My</span>Mesh</div>
+    <button class="btn sec" style="padding:4px 8px;font-size:12px" onclick="toggleTheme()">Theme</button>
+  </div>
+  <button class="nav-btn active" onclick="showView('devices',this)">Devices</button>
+  <button class="nav-btn" onclick="showView('files',this)">Files</button>
+  <button class="nav-btn" onclick="showView('invites',this)">Join &amp; Permissions</button>
+  <button class="nav-btn" onclick="showView('actions',this)">Actions</button>
+  <button class="nav-btn" onclick="showView('audit',this)">Audit Log</button>
+  <button class="nav-btn" onclick="showView('security',this)">Group &amp; Lock</button>
+  <div class="hub-pill" id="hubStatus">Hub: checking...</div>
+</aside>
+
+<main class="main">
+  <div id="singleAdminBanner" class="banner">⚠ Single admin only — add a 2nd admin or back up your 24 recovery words.</div>
+
+  <!-- ONBOARDING (shown when not in a group) -->
+  <section id="view-setup" class="view">
+    <div class="topbar"><h2>Welcome to MyMesh</h2></div>
+    <div class="grid">
+      <div class="card">
+        <h3>Create New Group (Admin)</h3>
+        <label>Hub Address (host:port)</label><input id="cgHub" placeholder="100.x.y.z:8443">
+        <label>Hub PIN (64 hex chars)</label><input id="cgPin" placeholder="sha256 hub pin">
+        <label>This Device Name</label><input id="cgName" placeholder="my-laptop">
+        <label>Admin Passphrase (min 12 chars)</label><input id="cgPass" type="password">
+        <label>Lock Passphrase (min 12 chars)</label><input id="cgLock" type="password">
+        <button class="btn" onclick="createGroup()">Create Group</button>
+        <div id="cgOut" class="status-msg"></div>
+      </div>
+      <div class="card">
+        <h3>Join Existing Group</h3>
+        <label>Hub Address (host:port)</label><input id="jgHub" placeholder="100.x.y.z:8443">
+        <label>Hub PIN (64 hex chars)</label><input id="jgPin" placeholder="sha256 hub pin">
+        <label>Group ID (32 hex chars)</label><input id="jgGroup" placeholder="group_id">
+        <label>Invite Token (32 hex chars)</label><input id="jgToken" placeholder="one-time token">
+        <label>This Device Name</label><input id="jgName" placeholder="linux-laptop">
+        <button class="btn cyan" onclick="joinGroup()">Request Join</button>
+        <div id="jgOut" class="status-msg"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- DEVICES -->
+  <section id="view-devices" class="view active">
+    <div class="topbar">
+      <div><h2 style="margin:0">Devices</h2><div class="mono" id="groupMeta" style="color:var(--muted)"></div></div>
+      <div>
+        <button class="btn sec" onclick="refreshState()">Refresh</button>
+        <button class="btn" onclick="showView('invites',document.querySelectorAll('.nav-btn')[2])">+ Add Device</button>
+      </div>
+    </div>
+    <div id="deviceGrid" class="grid"></div>
+  </section>
+
+  <!-- FILES -->
+  <section id="view-files" class="view">
+    <div class="topbar">
+      <h2 style="margin:0">Files</h2>
+      <div class="row">
+        <select id="filePeer" style="width:200px;margin:0"></select>
+        <input id="filePath" style="width:240px;margin:0" placeholder="root alias or path (blank = roots)">
+        <button class="btn" onclick="listFiles()">Browse</button>
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:14px">
+      <div class="row">
+        <input type="file" id="uploadFile" style="margin:0;max-width:320px">
+        <input id="uploadDest" style="margin:0;max-width:260px" placeholder="remote path e.g. docs/movie.mkv">
+        <button class="btn cyan" onclick="uploadSelected()">Upload</button>
+      </div>
+      <div id="fileOut" class="status-msg"></div>
+    </div>
+    <div class="card">
+      <table><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Action</th></tr></thead><tbody id="fileRows"></tbody></table>
+    </div>
+  </section>
+
+  <!-- INVITES & PERMISSIONS -->
+  <section id="view-invites" class="view">
+    <div class="topbar"><h2 style="margin:0">Join &amp; Permissions</h2></div>
+    <div class="grid">
+      <div class="card">
+        <h3>Create 10-Minute Invite</h3>
+        <label>Admin Passphrase</label><input id="invPass" type="password">
+        <button class="btn" onclick="createInvite()">Generate Invite</button>
+        <div id="invOut" class="status-msg mono"></div>
+      </div>
+      <div class="card">
+        <h3>Pending Join Requests</h3>
+        <label>Admin Passphrase</label><input id="reqPass" type="password">
+        <button class="btn sec" onclick="loadRequests()">Load Requests</button>
+        <div id="reqList" style="margin-top:10px"></div>
+      </div>
+      <div class="card">
+        <h3>Grant File / Action Access</h3>
+        <label>Source (Controller Device)</label><select id="gSource"></select>
+        <label>Target Device</label><select id="gTarget"></select>
+        <label>Capabilities (comma-separated)</label><input id="gCaps" value="files.list,files.read,files.write">
+        <label>Root Aliases (comma-separated)</label><input id="gRoots" value="docs">
+        <label>Admin Passphrase</label><input id="gPass" type="password">
+        <button class="btn" onclick="grantPerms()">Save Grant</button>
+        <div id="gOut" class="status-msg"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ACTIONS -->
+  <section id="view-actions" class="view">
+    <div class="topbar"><h2 style="margin:0">Saved Actions</h2></div>
+    <div class="card">
+      <label>Target Device</label><select id="actPeer"></select>
+      <label>Action ID</label><input id="actID" placeholder="e.g. disk_status">
+      <button class="btn" onclick="runAction()">Run Action</button>
+      <pre id="actOut" class="mono" style="margin-top:12px;white-space:pre-wrap"></pre>
+    </div>
+  </section>
+
+  <!-- AUDIT -->
+  <section id="view-audit" class="view">
+    <div class="topbar">
+      <h2 style="margin:0">Audit Log</h2>
+      <div class="row"><select id="audPeer" style="width:200px;margin:0"></select><button class="btn" onclick="loadAudit()">Load Audit</button></div>
+    </div>
+    <div class="card"><table><thead><tr><th>Time</th><th>Controller</th><th>Capability</th><th>Target</th><th>Result</th></tr></thead><tbody id="audRows"></tbody></table></div>
+  </section>
+
+  <!-- GROUP & LOCK -->
+  <section id="view-security" class="view">
+    <div class="topbar"><h2 style="margin:0">Group &amp; Lock</h2></div>
+    <div class="card" style="max-width:480px;border-color:rgba(239,68,68,0.4)">
+      <h3 style="color:var(--danger)">Emergency Destroy (Lock Group)</h3>
+      <p style="font-size:13px;color:var(--muted)">Permanently wipes group keys and manifest, records a tombstone, and blocks this group_id forever.</p>
+      <label>Lock Passphrase</label><input id="lockPass" type="password">
+      <button class="btn danger" onclick="destroyGroup()">Destroy Group</button>
+      <div id="lockOut" class="status-msg"></div>
+    </div>
+  </section>
+</main>
+
+<div id="wordsModal" class="modal-bg">
+  <div class="modal">
+    <h3>Save Your 24 Recovery Words Offline</h3>
+    <p style="font-size:13px;color:var(--muted)">Shown ONCE. Never stored by the app.</p>
+    <div id="wordsBox" class="card mono" style="line-height:1.7"></div>
+    <button class="btn" style="margin-top:14px" onclick="document.getElementById('wordsModal').style.display='none';refreshState()">I Wrote Them Down</button>
+  </div>
+</div>
+
+<script>
+const CSRF = "__CSRF_TOKEN__";
+let state = { enrolled: false, devices: [] };
+
+function toggleTheme(){
+  const r = document.documentElement;
+  r.setAttribute('data-theme', r.getAttribute('data-theme')==='dark'?'light':'dark');
+}
+function showView(id, btn){
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+  document.getElementById('view-'+id).classList.add('active');
+  document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));
+  if(btn) btn.classList.add('active');
+}
+async function api(path, opts={}){
+  opts.headers = Object.assign({'X-CSRF-Token': CSRF, 'Content-Type':'application/json'}, opts.headers||{});
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(data.error || ('HTTP '+r.status));
+  return data;
+}
+async function refreshState(){
+  try {
+    state = await api('/api/state');
+    document.getElementById('hubStatus').textContent = state.enrolled ? ('Hub: ' + state.hub_addr) : 'Not enrolled';
+    if(!state.enrolled){
+      showView('setup');
+      return;
+    }
+    if(document.getElementById('view-setup').classList.contains('active')) showView('devices', document.querySelector('.nav-btn'));
+    document.getElementById('groupMeta').textContent = `group=${state.group_id} · manifest v${state.version}`;
+    document.getElementById('singleAdminBanner').style.display = state.admin_count < 2 ? 'block' : 'none';
+    const grid = document.getElementById('deviceGrid');
+    grid.innerHTML = '';
+    const opts = state.devices.map(d=>`<option value="${d.id}">${d.name} (${d.platform})</option>`).join('');
+    ['filePeer','gSource','gTarget','actPeer','audPeer'].forEach(id=>{ document.getElementById(id).innerHTML = opts; });
+    state.devices.forEach(d=>{
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = `<div class="row"><strong><span class="dot ${d.online?'on':'off'}"></span>${d.name}</strong><span class="mono" style="color:var(--muted)">${d.role} · ${d.platform}</span></div>
+        <div class="mono" style="color:var(--muted);margin-top:6px">ID: ${d.id.slice(0,12)}...${d.id.slice(-6)}</div>
+        <div class="chips"><button class="btn cyan" onclick="openFiles('${d.id}')">Files</button><button class="btn sec" onclick="openActions('${d.id}')">Actions</button></div>`;
+      grid.appendChild(card);
+    });
+  } catch(e){ console.error(e); }
+}
+function openFiles(id){ document.getElementById('filePeer').value=id; showView('files',document.querySelectorAll('.nav-btn')[1]); listFiles(); }
+function openActions(id){ document.getElementById('actPeer').value=id; showView('actions',document.querySelectorAll('.nav-btn')[3]); }
+async function createGroup(){
+  const out = document.getElementById('cgOut'); out.textContent = 'Creating...';
+  try{
+    const res = await api('/api/create-group',{method:'POST',body:JSON.stringify({
+      hub:cgHub.value, hub_pin:cgPin.value, name:cgName.value, pass:cgPass.value, lock_pass:cgLock.value
+    })});
+    document.getElementById('wordsBox').textContent = res.words;
+    document.getElementById('wordsModal').style.display = 'flex';
+    out.textContent = 'Group created!';
+  }catch(e){ out.textContent = e.message; }
+}
+async function joinGroup(){
+  const out = document.getElementById('jgOut'); out.textContent = 'Submitting...';
+  try{
+    const res = await api('/api/join',{method:'POST',body:JSON.stringify({
+      hub:jgHub.value, hub_pin:jgPin.value, group_id:jgGroup.value, token:jgToken.value, name:jgName.value
+    })});
+    out.textContent = `Compare 6-digit code with Admin: ${res.code}\nWaiting for approval...`;
+    const timer = setInterval(async()=>{
+      const st = await api('/api/state');
+      if(st.enrolled){ clearInterval(timer); refreshState(); }
+    },2500);
+  }catch(e){ out.textContent = e.message; }
+}
+async function createInvite(){
+  invOut.textContent = 'Creating...';
+  try{
+    const r = await api('/api/invite',{method:'POST',body:JSON.stringify({pass:invPass.value})});
+    invOut.textContent = `Hub: ${r.hub}\nHub PIN: ${r.hub_pin}\nGroup ID: ${r.group_id}\nToken: ${r.token}`;
+  }catch(e){ invOut.textContent = e.message; }
+}
+async function loadRequests(){
+  try{
+    const r = await api('/api/requests',{method:'POST',body:JSON.stringify({pass:reqPass.value})});
+    reqList.innerHTML = (r.requests||[]).map(q=>`<div class="card" style="margin-top:8px">
+      <div><strong>${q.name}</strong> (${q.platform}) · Code: <span class="mono" style="color:var(--primary)">${q.code}</span> · ${q.status}</div>
+      ${q.status==='pending'?`<button class="btn" style="margin-top:6px" onclick="approveReq('${q.id}')">Approve</button>`:''}
+    </div>`).join('') || 'No requests';
+  }catch(e){ reqList.textContent = e.message; }
+}
+async function approveReq(id){
+  await api('/api/approve',{method:'POST',body:JSON.stringify({req_id:id, pass:reqPass.value})});
+  loadRequests(); refreshState();
+}
+async function grantPerms(){
+  gOut.textContent = 'Updating manifest...';
+  try{
+    await api('/api/grant',{method:'POST',body:JSON.stringify({
+      source:gSource.value, target:gTarget.value, caps:gCaps.value, roots:gRoots.value, pass:gPass.value
+    })});
+    gOut.textContent = 'Grant updated!'; refreshState();
+  }catch(e){ gOut.textContent = e.message; }
+}
+async function listFiles(){
+  fileOut.textContent = '';
+  try{
+    const r = await api('/api/files/list',{method:'POST',body:JSON.stringify({peer:filePeer.value, path:filePath.value})});
+    fileRows.innerHTML = (r.entries||[]).map(e=>{
+      const full = filePath.value ? (filePath.value+'/'+e.name) : e.name;
+      const act = e.is_dir
+        ? `<button class="btn sec" onclick="filePath.value='${full}';listFiles()">Open</button>`
+        : `<a class="btn cyan" style="text-decoration:none;display:inline-block" href="/api/files/download?peer=${encodeURIComponent(filePeer.value)}&path=${encodeURIComponent(full)}&csrf=${encodeURIComponent(CSRF)}">Download</a>`;
+      return `<tr><td class="mono">${e.name}</td><td>${e.is_dir?'dir':'file'}</td><td>${e.size}</td><td>${act}</td></tr>`;
+    }).join('');
+  }catch(e){ fileOut.textContent = e.message; }
+}
+async function uploadSelected(){
+  const f = document.getElementById('uploadFile').files[0];
+  if(!f){ fileOut.textContent='Pick a file first'; return; }
+  fileOut.textContent = 'Uploading...';
+  try{
+    const r = await fetch(`/api/files/upload?peer=${encodeURIComponent(filePeer.value)}&remote=${encodeURIComponent(uploadDest.value)}`,{
+      method:'POST', headers:{'X-CSRF-Token':CSRF}, body:f
+    });
+    const d = await r.json();
+    if(!r.ok) throw new Error(d.error||'upload failed');
+    fileOut.textContent = 'Uploaded!'; listFiles();
+  }catch(e){ fileOut.textContent = e.message; }
+}
+async function runAction(){
+  actOut.textContent = 'Running...';
+  try{
+    const r = await api('/api/action',{method:'POST',body:JSON.stringify({peer:actPeer.value, id:actID.value})});
+    actOut.textContent = `Exit: ${r.exit_code}\n\n${r.output}`;
+  }catch(e){ actOut.textContent = e.message; }
+}
+async function loadAudit(){
+  try{
+    const r = await api('/api/audit',{method:'POST',body:JSON.stringify({peer:audPeer.value})});
+    audRows.innerHTML = (r.entries||[]).map(e=>`<tr><td class="mono">${e.time}</td><td class="mono">${e.controller_id.slice(0,10)}</td><td>${e.capability}</td><td class="mono">${e.target}</td><td>${e.result}</td></tr>`).join('');
+  }catch(e){ audRows.innerHTML = `<tr><td colspan="5">${e.message}</td></tr>`; }
+}
+async function destroyGroup(){
+  if(!confirm('Permanently destroy this group?')) return;
+  try{
+    await api('/api/destroy',{method:'POST',body:JSON.stringify({lock_pass:lockPass.value})});
+    lockOut.textContent = 'Group destroyed.'; refreshState();
+  }catch(e){ lockOut.textContent = e.message; }
+}
+refreshState();
+</script>
+</body>
+</html>

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -29,7 +30,7 @@ func defaultDataDir() string {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: meshagent <join|enroll|run> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: meshagent <join|enroll|run|install-service|uninstall-service> [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -40,8 +41,12 @@ func main() {
 		err = cmdEnroll(os.Args[2:])
 	case "run":
 		err = cmdRun(os.Args[2:])
+	case "install-service":
+		err = cmdInstallService(os.Args[2:])
+	case "uninstall-service":
+		err = cmdUninstallService()
 	default:
-		fmt.Fprintln(os.Stderr, "usage: meshagent <join|enroll|run> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: meshagent <join|enroll|run|install-service|uninstall-service> [flags]")
 		os.Exit(2)
 	}
 	if err != nil {
@@ -203,6 +208,7 @@ func cmdRun(args []string) error {
 	rootsSpec := fs.String("roots", "", "comma-separated alias=path pairs (e.g. docs=/home/u/docs)")
 	actionsPath := fs.String("actions", "", "optional actions.json path")
 	dataDir := fs.String("data", defaultDataDir(), "config/state directory")
+	allowShell := fs.Bool("allow-shell", false, "local opt-in to permit interactive shell (Sec. 6.7)")
 	allowRoot := fs.Bool("allow-root", false, "allow running as root/administrator (S9)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -283,9 +289,14 @@ func cmdRun(args []string) error {
 
 	hint := *advAddr
 	if hint == "" {
-		hint = ln.Addr().String()
+		_, port, _ := net.SplitHostPort(ln.Addr().String())
+		if port == "" {
+			port = "9443"
+		}
+		hint = net.JoinHostPort(core.DetectAdvertiseIP(), port)
 	}
 	fileSrv := core.NewFileServer(id.DeviceID, m, st, al)
+	shellGate := core.NewShellGate(id.DeviceID, m, *allowShell, al)
 
 	var hc *core.HubClient
 	if *hubAddr != "" {
@@ -349,6 +360,8 @@ func cmdRun(args []string) error {
 					go fileSrv.HandleStream(c, s)
 				case core.StreamActions:
 					go core.HandleActionStream(ctx, c, s, ar)
+				case core.StreamShell:
+					go core.HandleShellStream(ctx, c, s, shellGate)
 				case core.StreamControl:
 					go core.HandleControlStream(c, s, m, id.DeviceID, al, func(dm core.DestroyMessage) error {
 						if err := ts.AcceptDestroy(m, dm, manifestPath); err != nil {

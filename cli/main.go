@@ -58,6 +58,8 @@ func main() {
 		err = cmdAudit(os.Args[2:])
 	case "destroy":
 		err = cmdDestroy(os.Args[2:])
+	case "ui":
+		err = cmdUI(os.Args[2:])
 	case "phase0-keygen":
 		err = cmdKeygen(os.Args[2:])
 	case "phase0-recv":
@@ -75,7 +77,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: meshctl <create-group|invite|requests|approve|grant|devices|ls|pull|push|action|audit|destroy|phase0-*> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: meshctl <ui|create-group|invite|requests|approve|grant|devices|ls|pull|push|action|audit|destroy|phase0-*> [flags]")
 }
 
 func loadState(dataDir string) (*core.Identity, *core.ManifestStore, *core.SignedManifest, *core.Manifest, error) {
