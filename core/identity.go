@@ -166,6 +166,19 @@ func (ps *PeerSet) Contains(deviceID string) bool {
 	return ok
 }
 
+// Replace atomically updates the allowed peer Device IDs from a new manifest.
+func (ps *PeerSet) Replace(deviceIDs ...string) {
+	m := make(map[string]struct{}, len(deviceIDs))
+	for _, id := range deviceIDs {
+		if id != "" {
+			m[id] = struct{}{}
+		}
+	}
+	ps.mu.Lock()
+	ps.peers = m
+	ps.mu.Unlock()
+}
+
 // MutualTLSConfig builds a TLS 1.3-only config with mutual auth and manifest-based peer key verification.
 // Per S17/S19, CA and certificate date checks are skipped and replaced by VerifyPeerCertificate.
 func MutualTLSConfig(id *Identity, allowed *PeerSet) (*tls.Config, error) {
