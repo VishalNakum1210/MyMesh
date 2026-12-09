@@ -7,7 +7,10 @@ import (
 	"runtime"
 	"time"
 
+	"gioui.org/app"
+
 	"mymesh/core"
+	"mymesh/gui"
 )
 
 func main() {
@@ -27,7 +30,6 @@ func main() {
 
 	hubBin := filepath.Join(binDir, "meshhub"+ext)
 	agentBin := filepath.Join(binDir, "meshagent"+ext)
-	ctlBin := filepath.Join(binDir, "meshctl"+ext)
 
 	// 1. Start local hub silently if port 8443 is not already listening.
 	if !tcpOpen("127.0.0.1:8443") {
@@ -54,8 +56,14 @@ func main() {
 		}
 	}
 
-	// 3. Launch the Desktop GUI window.
-	_ = runForeground(ctlBin, "ui", "--data", dataDir)
+	// 3. Run the lightweight native Gio Desktop GUI (~30-60 MB RAM, no browser).
+	go func() {
+		if err := gui.Run(dataDir, ""); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}()
+	app.Main()
 }
 
 func tcpOpen(addr string) bool {
