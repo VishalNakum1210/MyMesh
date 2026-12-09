@@ -1,0 +1,26 @@
+# Secrets and keys (Rule 8 / S2: NEVER commit private keys or databases)
+*.key
+*.pem
+*.db
+*.sqlite
+*.sqlite3
+
+# Compiled binaries
+meshctl
+meshctl.exe
+meshctl-linux
+meshagent
+meshagent.exe
+meshagent-linux
+meshhub
+meshhub.exe
+meshhub-linux
+*.exe
+*.aar
+
+# Received / test transfer files
+received/
+*.part
+*.bin
+*.mkv
+*.mp4
