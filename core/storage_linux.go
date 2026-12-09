@@ -17,6 +17,9 @@ func (s *LocalStorage) openSafe(vpath string, wantDir bool) (*os.File, os.FileIn
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(parts) > 0 && isHiddenPartFile(parts[len(parts)-1]) {
+		return nil, nil, fmt.Errorf("%w: hidden file", ErrPathDenied)
+	}
 	rootDir, ok := s.roots[alias]
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: unknown root alias", ErrPathDenied)
