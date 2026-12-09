@@ -41,7 +41,8 @@ func (s *LocalStorage) openSafe(vpath string, wantDir bool) (*os.File, os.FileIn
 		curFD = nextFD
 	}
 
-	f := os.NewFile(uintptr(curFD), vpath)
+	realPath := filepath.Join(append([]string{rootDir}, parts...)...)
+	f := os.NewFile(uintptr(curFD), realPath)
 	info, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
@@ -79,23 +80,25 @@ func (s *LocalStorage) List(vpath string, cursor, limit int) ([]FileEntry, int, 
 		return nil, 0, err
 	}
 	var out []FileEntry
+	dirFD := int(f.Fd())
 	for _, de := range dirEntries {
 		name := de.Name()
 		if isHiddenPartFile(name) {
 			continue
 		}
-		fi, err := de.Info()
-		if err != nil {
+		var st unix.Stat_t
+		if err := unix.Fstatat(dirFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			continue
 		}
-		if !fi.Mode().IsRegular() && !fi.Mode().IsDir() {
+		ft := st.Mode & unix.S_IFMT
+		if ft != unix.S_IFREG && ft != unix.S_IFDIR {
 			continue
 		}
 		out = append(out, FileEntry{
 			Name:    name,
-			IsDir:   fi.IsDir(),
-			Size:    fi.Size(),
-			ModTime: fi.ModTime().Unix(),
+			IsDir:   ft == unix.S_IFDIR,
+			Size:    st.Size,
+			ModTime: st.Mtim.Sec,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
