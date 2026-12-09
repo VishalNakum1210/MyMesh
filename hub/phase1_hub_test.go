@@ -15,13 +15,14 @@ import (
 	"time"
 
 	"mymesh/core"
+	"mymesh/hubsvc"
 )
 
 func newPinnedHubClient(hubPin string) *http.Client {
 	return &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: HubTLSConfig(hubPin),
+			TLSClientConfig: core.HubTLSConfig(hubPin),
 		},
 	}
 }
@@ -60,7 +61,7 @@ func doSignedReq(t *testing.T, cli *http.Client, baseURL, method, path string, b
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg := BuildHubRequestSignInput(nonceRaw, method, path, body)
+	msg := core.BuildHubRequestSignInput(nonceRaw, method, path, body)
 	sig, err := core.SignApp(alg, signer, msg)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +79,7 @@ func doSignedReq(t *testing.T, cli *http.Client, baseURL, method, path string, b
 }
 
 func TestHubPinnedTLSJoinEnrolAndMaliciousHubS21(t *testing.T) {
-	srv, err := NewServer(filepath.Join(t.TempDir(), "hub.db"), nil)
+	srv, err := hubsvc.NewServer(filepath.Join(t.TempDir(), "hub.db"), nil)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

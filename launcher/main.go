@@ -1,58 +1,97 @@
 package main
 
 import (
+	"context"
+	"flag"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
-	"runtime"
+	"sync"
+	"syscall"
 	"time"
 
 	"gioui.org/app"
 
+	"mymesh/core"
 	"mymesh/gui"
+	"mymesh/hubsvc"
 )
 
 func main() {
-	exePath, err := os.Executable()
-	if err != nil {
-		return
-	}
-	binDir := filepath.Dir(exePath)
+	headless := flag.Bool("headless", false, "run embedded hub + agent without GUI window")
+	flag.Parse()
+
 	home, _ := os.UserHomeDir()
 	dataDir := filepath.Join(home, ".mymesh")
 	_ = os.MkdirAll(dataDir, 0o700)
 
-	ext := ""
-	if runtime.GOOS == "windows" {
-		ext = ".exe"
-	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
 
-	hubBin := filepath.Join(binDir, "meshhub"+ext)
-	agentBin := filepath.Join(binDir, "meshagent"+ext)
-
-	// 1. Start local hub silently if port 8443 is not already listening.
+	// 1. Start embedded Hub in-process if port 8443 is not already listening.
+	var hubSrv *hubsvc.Server
 	if !tcpOpen("127.0.0.1:8443") {
-		if _, err := os.Stat(hubBin); err == nil {
-			_ = startDetached(hubBin, "--listen", ":8443", "--data", filepath.Join(dataDir, "hubdata"))
-			for range 30 {
-				if _, err := os.Stat(filepath.Join(dataDir, "hubdata", "hub.key")); err == nil {
-					break
+		hubDir := filepath.Join(dataDir, "hubdata")
+		_ = os.MkdirAll(hubDir, 0o700)
+		keyPath := filepath.Join(hubDir, "hub.key")
+		hubID, err := core.LoadIdentityKey(keyPath)
+		if err != nil && os.IsNotExist(err) {
+			if gen, gerr := core.GenerateIdentity(core.AlgEd25519); gerr == nil {
+				if core.SaveIdentityKey(keyPath, gen) == nil {
+					hubID = gen
 				}
-				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		if hubID != nil {
+			if srv, err := hubsvc.NewServer(filepath.Join(hubDir, "meshhub.db"), hubID); err == nil {
+				if _, err := srv.Start(":8443"); err == nil {
+					hubSrv = srv
+					defer hubSrv.Close()
+				} else {
+					_ = srv.Close()
+				}
 			}
 		}
 	}
 
-	// 2. If already enrolled, start meshagent silently in the background.
-	if _, err := os.Stat(filepath.Join(dataDir, "manifest.json")); err == nil {
-		if _, err := os.Stat(agentBin); err == nil {
-			_ = startDetached(agentBin, "run", "--listen", ":9443", "--data", dataDir)
+	// 2. Start embedded Agent in-process (immediately if enrolled, or right after Create/Join).
+	var agentOnce sync.Once
+	var stopAgent func()
+	startAgent := func() {
+		agentOnce.Do(func() {
+			if _, err := os.Stat(filepath.Join(dataDir, "manifest.json")); err != nil {
+				return
+			}
+			if stop, err := core.StartEmbeddedAgent(ctx, dataDir, "", ":9443", false); err == nil {
+				stopAgent = stop
+			}
+		})
+	}
+	startAgent()
+	defer func() {
+		if stopAgent != nil {
+			stopAgent()
 		}
+	}()
+
+	if *headless {
+		<-ctx.Done()
+		return
 	}
 
-	// 3. Run the lightweight native Gio Desktop GUI (~30-60 MB RAM, no browser).
+	// 3. Run the native Gio Desktop GUI (~30-60 MB RAM, single standalone binary).
 	go func() {
-		if err := gui.Run(dataDir, ""); err != nil {
+		err := gui.Run(dataDir, "", func() {
+			// Reset once if not yet started so newly created/joined groups start immediately.
+			if stopAgent == nil {
+				if stop, err := core.StartEmbeddedAgent(ctx, dataDir, "", ":9443", false); err == nil {
+					stopAgent = stop
+				}
+			}
+		})
+		cancel()
+		if err != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)

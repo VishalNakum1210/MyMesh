@@ -104,11 +104,14 @@ type App struct {
 	gSrcIdx, gTgtIdx                       int
 	gSrcBtn, gTgtBtn                       widget.Clickable
 
-	// Files
-	filePathEd, uploadLocalEd, uploadRemoteEd widget.Editor
-	browseBtn, uploadBtn                      widget.Clickable
-	fileRows                                  []fileRow
-	fileStatus                                string
+	// Files (clickable file manager)
+	currentPath string
+	backBtn     widget.Clickable
+	browseBtn   widget.Clickable
+	uploadBtn   widget.Clickable
+	fileRows    []fileRow
+	fileStatus  string
+	onEnrolled  func()
 
 	// Actions & Audit & Destroy
 	actIDEd             widget.Editor
@@ -122,12 +125,13 @@ type App struct {
 }
 
 // Run launches the native MyMesh desktop window and blocks until closed.
-func Run(dataDir, hubAddr string) error {
+func Run(dataDir, hubAddr string, onEnrolled func()) error {
 	a := &App{
-		dataDir: dataDir,
-		hubAddr: hubAddr,
-		th:      material.NewTheme(),
-		pal:     DarkPalette,
+		dataDir:    dataDir,
+		hubAddr:    hubAddr,
+		th:         material.NewTheme(),
+		pal:        DarkPalette,
+		onEnrolled: onEnrolled,
 	}
 	a.mainList.Axis = layout.Vertical
 	a.cgPass.Mask = '•'
@@ -140,13 +144,12 @@ func Run(dataDir, hubAddr string) error {
 		&a.cgHub, &a.cgPin, &a.cgName, &a.cgPass, &a.cgLock,
 		&a.jgHub, &a.jgPin, &a.jgGroup, &a.jgTok, &a.jgName,
 		&a.invPass, &a.reqPass, &a.gCaps, &a.gRoots, &a.gPass,
-		&a.filePathEd, &a.uploadLocalEd, &a.uploadRemoteEd,
 		&a.actIDEd, &a.lockPassEd,
 	} {
 		ed.SingleLine = true
 	}
-	a.gCaps.SetText("files.list,files.read,files.write")
-	a.gRoots.SetText("docs")
+	a.gCaps.SetText("files.list,files.read,files.write,actions.run")
+	a.gRoots.SetText("home,docs,downloads,desktop")
 	host, _ := os.Hostname()
 	a.cgName.SetText(host)
 	a.jgName.SetText(host)
@@ -298,6 +301,10 @@ func (a *App) handleEvents(gtx layout.Context) {
 	for i := range a.navBtns {
 		if a.navBtns[i].Clicked(gtx) {
 			a.activeTab = navTab(i)
+			if a.activeTab == tabFiles && a.enrolled {
+				a.currentPath = ""
+				go a.doListFiles()
+			}
 		}
 	}
 	if a.dismissWordsBtn.Clicked(gtx) {
@@ -325,11 +332,21 @@ func (a *App) handleEvents(gtx layout.Context) {
 	if a.grantBtn.Clicked(gtx) {
 		go a.doGrant()
 	}
+	if a.backBtn.Clicked(gtx) {
+		if a.currentPath != "" {
+			if idx := strings.LastIndex(a.currentPath, "/"); idx >= 0 {
+				a.currentPath = a.currentPath[:idx]
+			} else {
+				a.currentPath = ""
+			}
+			go a.doListFiles()
+		}
+	}
 	if a.browseBtn.Clicked(gtx) {
 		go a.doListFiles()
 	}
 	if a.uploadBtn.Clicked(gtx) {
-		go a.doUpload()
+		go a.doUploadWithPicker()
 	}
 	if a.runActBtn.Clicked(gtx) {
 		go a.doRunAction()
@@ -349,6 +366,7 @@ func (a *App) handleEvents(gtx layout.Context) {
 	for i := range a.devices {
 		if a.devices[i].FilesBtn.Clicked(gtx) {
 			a.selectedDev = i
+			a.currentPath = ""
 			a.activeTab = tabFiles
 			go a.doListFiles()
 		}
@@ -366,13 +384,12 @@ func (a *App) handleEvents(gtx layout.Context) {
 	for i := range a.fileRows {
 		if a.fileRows[i].Action.Clicked(gtx) {
 			row := a.fileRows[i].Entry
-			cur := strings.TrimSpace(a.filePathEd.Text())
 			full := row.Name
-			if cur != "" {
-				full = cur + "/" + row.Name
+			if a.currentPath != "" {
+				full = a.currentPath + "/" + row.Name
 			}
 			if row.IsDir {
-				a.filePathEd.SetText(full)
+				a.currentPath = full
 				go a.doListFiles()
 			} else {
 				go a.doDownload(full, row.Name)
@@ -695,34 +712,41 @@ func (a *App) layoutFilesTab() []func(layout.Context) layout.Dimensions {
 	if a.selectedDev < len(a.devices) {
 		peerName = a.devices[a.selectedDev].Name
 	}
+	breadcrumb := "Root (Shared Folders)"
+	if a.currentPath != "" {
+		breadcrumb = "Root / " + strings.ReplaceAll(a.currentPath, "/", " / ")
+	}
 	out := []func(layout.Context) layout.Dimensions{
 		func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, material.H5(a.th, "Files — "+peerName).Layout)
+			return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+					layout.Rigid(material.H5(a.th, "Files — "+peerName).Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return actionBtn(gtx, a.th, &a.backBtn, "<- Back", a.pal.Surface2, a.pal.Text)
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return actionBtn(gtx, a.th, &a.browseBtn, "Refresh", a.pal.Surface2, a.pal.Text)
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return actionBtn(gtx, a.th, &a.uploadBtn, "Upload File", a.pal.Primary, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+							}),
+						)
+					}),
+				)
+			})
 		},
 		func(gtx layout.Context) layout.Dimensions {
-			return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
-				return layout.UniformInset(unit.Dp(14)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return labeledInput(gtx, a.th, a.pal, "Remote Path (blank = root aliases)", &a.filePathEd, "docs")
-						}),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return actionBtn(gtx, a.th, &a.browseBtn, "Browse", a.pal.Primary, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-						}),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return labeledInput(gtx, a.th, a.pal, "Upload Local File Path", &a.uploadLocalEd, `C:\Users\...\file.txt`)
-						}),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return labeledInput(gtx, a.th, a.pal, "Upload Destination (alias/name)", &a.uploadRemoteEd, "docs/file.txt")
-						}),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return actionBtn(gtx, a.th, &a.uploadBtn, "Upload", a.pal.Secondary, color.NRGBA{R: 13, G: 17, B: 23, A: 255})
-						}),
-					)
+			return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return fillBox(gtx, a.pal.Surface2, a.pal.Border, unit.Dp(8), func(gtx layout.Context) layout.Dimensions {
+					return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						l := material.Body2(a.th, breadcrumb)
+						l.Color = a.pal.Secondary
+						return l.Layout(gtx)
+					})
 				})
 			})
 		},
@@ -731,7 +755,7 @@ func (a *App) layoutFilesTab() []func(layout.Context) layout.Dimensions {
 		out = append(out, func(gtx layout.Context) layout.Dimensions {
 			l := material.Body2(a.th, a.fileStatus)
 			l.Color = a.pal.Secondary
-			return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, l.Layout)
+			return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, l.Layout)
 		})
 	}
 	for i := range a.fileRows {
@@ -739,14 +763,22 @@ func (a *App) layoutFilesTab() []func(layout.Context) layout.Dimensions {
 		out = append(out, func(gtx layout.Context) layout.Dimensions {
 			r := &a.fileRows[idx]
 			btnLbl := "Download"
+			tag := "[FILE]"
+			sizeStr := formatBytes(r.Entry.Size)
 			if r.Entry.IsDir {
 				btnLbl = "Open"
+				tag = "[DIR]"
+				sizeStr = ""
 			}
-			return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			label := fmt.Sprintf("%s  %s", tag, r.Entry.Name)
+			if sizeStr != "" {
+				label += fmt.Sprintf("  (%s)", sizeStr)
+			}
+			return layout.Inset{Top: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(8), func(gtx layout.Context) layout.Dimensions {
 					return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
-							layout.Rigid(material.Body2(a.th, fmt.Sprintf("%s (%d bytes)", r.Entry.Name, r.Entry.Size)).Layout),
+							layout.Rigid(material.Body2(a.th, label).Layout),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								return actionBtn(gtx, a.th, &r.Action, btnLbl, a.pal.Surface2, a.pal.Secondary)
 							}),
@@ -757,6 +789,19 @@ func (a *App) layoutFilesTab() []func(layout.Context) layout.Dimensions {
 		})
 	}
 	return out
+}
+
+func formatBytes(b int64) string {
+	switch {
+	case b >= 1<<30:
+		return fmt.Sprintf("%.2f GB", float64(b)/(1<<30))
+	case b >= 1<<20:
+		return fmt.Sprintf("%.2f MB", float64(b)/(1<<20))
+	case b >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(b)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
 }
 
 func (a *App) layoutJoinPermsTab() []func(layout.Context) layout.Dimensions {
@@ -1088,7 +1133,11 @@ func (a *App) doCreateGroup() {
 	}
 	a.hubAddr = hub
 	a.loadHubConfig()
-	core.StartAgentBackground(a.dataDir, a.hubAddr)
+	if a.onEnrolled != nil {
+		a.onEnrolled()
+	} else {
+		core.StartAgentBackground(a.dataDir, a.hubAddr)
+	}
 	a.wordsOnce = words
 	a.setStatus("Group created!")
 }
@@ -1125,7 +1174,11 @@ func (a *App) doJoinGroup() {
 	for range 120 {
 		if chain, err := hc.GetManifests(gid, 1, id.DeviceID, id.Alg, id.Signer); err == nil && len(chain) > 0 {
 			if _, _, err := store.AcceptChain(chain); err == nil {
-				core.StartAgentBackground(a.dataDir, a.hubAddr)
+				if a.onEnrolled != nil {
+					a.onEnrolled()
+				} else {
+					core.StartAgentBackground(a.dataDir, a.hubAddr)
+				}
 				a.refreshState()
 				a.setStatus("Joined group!")
 				return
@@ -1254,7 +1307,7 @@ func (a *App) doListFiles() {
 		return
 	}
 	defer done()
-	entries, _, err := core.RemoteList(ctx, conn, strings.TrimSpace(a.filePathEd.Text()), 0, 5000)
+	entries, _, err := core.RemoteList(ctx, conn, a.currentPath, 0, 5000)
 	if err != nil {
 		a.fileStatus = err.Error()
 		a.win.Invalidate()
@@ -1265,7 +1318,7 @@ func (a *App) doListFiles() {
 		rows[i] = fileRow{Entry: e}
 	}
 	a.fileRows = rows
-	a.fileStatus = fmt.Sprintf("Listed %d items", len(rows))
+	a.fileStatus = fmt.Sprintf("%d items", len(rows))
 	a.win.Invalidate()
 }
 
@@ -1293,10 +1346,22 @@ func (a *App) doDownload(vpath, baseName string) {
 	a.win.Invalidate()
 }
 
-func (a *App) doUpload() {
-	localPath := strings.TrimSpace(a.uploadLocalEd.Text())
-	remotePath := strings.TrimSpace(a.uploadRemoteEd.Text())
-	a.fileStatus = "Uploading..."
+func (a *App) doUploadWithPicker() {
+	if a.currentPath == "" {
+		a.fileStatus = "Open a shared folder first before uploading."
+		a.win.Invalidate()
+		return
+	}
+	localPath, err := pickLocalFile()
+	if err != nil || localPath == "" {
+		if err != nil {
+			a.fileStatus = err.Error()
+			a.win.Invalidate()
+		}
+		return
+	}
+	remotePath := a.currentPath + "/" + filepath.Base(localPath)
+	a.fileStatus = "Uploading " + filepath.Base(localPath) + "..."
 	a.win.Invalidate()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)

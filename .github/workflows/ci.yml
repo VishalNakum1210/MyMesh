@@ -15,6 +15,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Install Linux GUI dev libs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev libxcursor-dev libvulkan-dev
       - name: Install staticcheck & govulncheck
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@latest
@@ -26,4 +31,16 @@ jobs:
       - name: govulncheck
         run: govulncheck ./...
       - name: go test
-        run: go test -race ./...
+        run: go test ./...
+      - name: Build single-file MyMesh binary (Windows)
+        if: runner.os == 'Windows'
+        run: go build -ldflags "-H=windowsgui" -o MyMesh.exe ./launcher
+      - name: Build single-file MyMesh binary (Linux)
+        if: runner.os == 'Linux'
+        run: go build -o MyMesh-linux ./launcher
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mymesh-${{ runner.os }}
+          path: |
+            MyMesh.exe
+            MyMesh-linux

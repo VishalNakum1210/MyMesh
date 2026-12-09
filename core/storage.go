@@ -62,12 +62,16 @@ func SplitVirtualPath(vpath string) (string, []string, error) {
 		if seg == "" || seg == "." || seg == ".." || len(seg) > 255 {
 			return "", nil, fmt.Errorf("%w: invalid segment %q", ErrPathDenied, seg)
 		}
+		if seg == ".mymesh" || seg == ".ssh" || seg == ".gnupg" {
+			return "", nil, fmt.Errorf("%w: protected directory %q", ErrPathDenied, seg)
+		}
 	}
 	return rawParts[0], rawParts[1:], nil
 }
 
 func isHiddenPartFile(name string) bool {
-	return strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".part.state")
+	return strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".part.state") ||
+		name == ".mymesh" || name == ".ssh" || name == ".gnupg"
 }
 
 func sortedRootAliases(roots map[string]string) []string {

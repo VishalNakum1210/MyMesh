@@ -1,12 +1,9 @@
-package main
+package hubsvc
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"crypto/tls"
-	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -25,13 +22,13 @@ import (
 )
 
 const (
-	maxHubBodyBytes        = 1 << 20
-	challengeTTLSeconds    = 60
-	inviteTTLSeconds       = 600
-	enrolOfferTTLSeconds   = 600
-	maxPendingJoinsPerGrp  = 5
-	maxAttemptsPerIPPerHr  = 10
-	maxActiveOffersPerIP   = 5
+	maxHubBodyBytes       = 1 << 20
+	challengeTTLSeconds   = 60
+	inviteTTLSeconds      = 600
+	enrolOfferTTLSeconds  = 600
+	maxPendingJoinsPerGrp = 5
+	maxAttemptsPerIPPerHr = 10
+	maxActiveOffersPerIP  = 5
 )
 
 // Server is the untrusted coordination hub (meshhub) backed by SQLite and pinned TLS 1.3.
@@ -68,13 +65,12 @@ func NewServer(dbPath string, hubID *core.Identity) (*Server, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	s := &Server{
+	return &Server{
 		db:      db,
 		id:      hubID,
 		hubPin:  hubID.DeviceID,
 		pinWord: words,
-	}
-	return s, nil
+	}, nil
 }
 
 func initSchema(db *sql.DB) error {
@@ -203,38 +199,11 @@ func (s *Server) Close() error {
 	return nil
 }
 
-// HubTLSConfig builds a client *tls.Config that pins hubPin (S3, S17).
-func HubTLSConfig(hubPin string) *tls.Config {
-	return &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		InsecureSkipVerify: true, // Replaced by VerifyPeerCertificate hub_pin check.
-		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			if len(rawCerts) != 1 {
-				return errors.New("expected one hub certificate")
-			}
-			cert, err := x509.ParseCertificate(rawCerts[0])
-			if err != nil {
-				return err
-			}
-			pub, alg, err := core.CanonicalPubKeyBytes(cert.PublicKey)
-			if err != nil {
-				return err
-			}
-			got := core.ComputeDeviceID(alg, pub)
-			if subtle.ConstantTimeCompare([]byte(got), []byte(hubPin)) != 1 {
-				return errors.New("hub_pin mismatch")
-			}
-			return nil
-		},
-	}
-}
-
 func (s *Server) cleanupExpired(now int64) {
 	_, _ = s.db.Exec(`DELETE FROM challenges WHERE expires_at < ? OR used = 1`, now)
 	_, _ = s.db.Exec(`DELETE FROM invites WHERE expires_at < ?`, now)
 	_, _ = s.db.Exec(`DELETE FROM join_requests WHERE expires_at < ?`, now)
 	_, _ = s.db.Exec(`DELETE FROM enrol_offers WHERE expires_at < ?`, now)
-	// rate_limits is intentionally never deleted with expired request rows (S11).
 }
 
 func (s *Server) checkRateLimit(key string, limit int, windowSec int64, now int64) bool {
@@ -327,22 +296,6 @@ func (s *Server) consumeNonce(nonceHex string, now int64) ([]byte, error) {
 	return nonce, nil
 }
 
-// BuildHubRequestSignInput returns the exact bytes signed for Sec. 5.5 hub authentication.
-func BuildHubRequestSignInput(nonce16 []byte, method, pathAndQuery string, body []byte) []byte {
-	bodySum := sha256.Sum256(body)
-	var b bytes.Buffer
-	b.WriteString("mesh-hub-req-v1")
-	b.WriteByte(0x0A)
-	b.Write(nonce16)
-	b.WriteByte(0x0A)
-	b.WriteString(method)
-	b.WriteByte(0x0A)
-	b.WriteString(pathAndQuery)
-	b.WriteByte(0x0A)
-	b.Write(bodySum[:])
-	return b.Bytes()
-}
-
 func (s *Server) verifySignedHubReq(r *http.Request, body []byte, groupID string, requireAdmin bool) (string, error) {
 	devID := r.Header.Get("X-Mesh-Device")
 	nonceHex := r.Header.Get("X-Mesh-Nonce")
@@ -385,7 +338,7 @@ func (s *Server) verifySignedHubReq(r *http.Request, body []byte, groupID string
 	if err != nil {
 		return "", errors.New("invalid manifest key")
 	}
-	msg := BuildHubRequestSignInput(nonce, r.Method, r.URL.RequestURI(), body)
+	msg := core.BuildHubRequestSignInput(nonce, r.Method, r.URL.RequestURI(), body)
 	if !core.VerifyApp(alg, pub, msg, sig) {
 		return "", errors.New("invalid request signature")
 	}
@@ -888,7 +841,7 @@ func (s *Server) handleEnrolOfferSubroutes(w http.ResponseWriter, r *http.Reques
 		}
 		pub, _ := hex.DecodeString(pubHex)
 		sig, _ := hex.DecodeString(sigHex)
-		msg := BuildHubRequestSignInput(nonce, r.Method, r.URL.RequestURI(), nil)
+		msg := core.BuildHubRequestSignInput(nonce, r.Method, r.URL.RequestURI(), nil)
 		if !core.VerifyApp(alg, pub, msg, sig) {
 			writeErr(w, http.StatusUnauthorized, "invalid offer signature")
 			return

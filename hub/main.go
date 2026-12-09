@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"mymesh/core"
+	"mymesh/hubsvc"
 )
 
 func main() {
@@ -38,7 +39,7 @@ func main() {
 		}
 	}
 
-	srv, err := NewServer(filepath.Join(*dataDir, "meshhub.db"), hubID)
+	srv, err := hubsvc.NewServer(filepath.Join(*dataDir, "meshhub.db"), hubID)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "init hub:", err)
 		os.Exit(1)
