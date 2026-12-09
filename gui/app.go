@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
 	"image/color"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,8 +19,10 @@ import (
 	"time"
 
 	"gioui.org/app"
+	"gioui.org/io/clipboard"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
@@ -32,10 +36,12 @@ type navTab int
 const (
 	tabDevices navTab = iota
 	tabFiles
-	tabJoinPerms
 	tabActions
+	tabTerminal
+	tabJoinPerms
 	tabAudit
 	tabSecurity
+	tabAbout
 )
 
 type deviceItem struct {
@@ -91,6 +97,8 @@ type App struct {
 	unlockedAdmin ed25519.PrivateKey
 	devices       []deviceItem
 	adminCount    int
+	hubOnline     bool
+	recentAudit   []core.AuditEntry
 	busy          bool
 	statusMsg     string
 	wordsOnce     string
@@ -98,10 +106,19 @@ type App struct {
 	selectedDev   int
 	peerConns     map[string]*cachedConn
 
-	// Sidebar & header buttons
-	themeBtn   widget.Clickable
-	refreshBtn widget.Clickable
-	navBtns    [6]widget.Clickable
+	// Sidebar & header & dashboard buttons
+	themeBtn         widget.Clickable
+	refreshBtn       widget.Clickable
+	copyGroupBtn     widget.Clickable
+	avatarBtn        widget.Clickable
+	bannerDetailsBtn widget.Clickable
+	seeAllAuditBtn   widget.Clickable
+	qaFilesBtn       widget.Clickable
+	qaTermBtn        widget.Clickable
+	qaPermBtn        widget.Clickable
+	qaActBtn         widget.Clickable
+	termQuickBtns    [4]widget.Clickable
+	navBtns          [8]widget.Clickable
 
 	// Scroll list
 	mainList widget.List
@@ -153,7 +170,7 @@ func Run(dataDir, hubAddr string, onEnrolled func()) error {
 		dataDir:    dataDir,
 		hubAddr:    hubAddr,
 		th:         material.NewTheme(),
-		pal:        DarkPalette,
+		pal:        LightPalette,
 		onEnrolled: onEnrolled,
 		peerConns:  make(map[string]*cachedConn),
 		capOpts: []permOption{
@@ -259,10 +276,21 @@ func (a *App) refreshState() {
 	}
 
 	seenMap := make(map[string]core.DeviceSeenInfo)
+	hubOK := false
 	if a.hubAddr != "" {
 		if seen, err := core.NewHubClient(a.hubAddr, m.HubPin).GetDevicesSeen(m.GroupID, id); err == nil {
+			hubOK = true
 			for _, s := range seen {
 				seenMap[s.DeviceID] = s
+			}
+		}
+	}
+
+	var recent []core.AuditEntry
+	if al, err := core.NewAuditLogger(filepath.Join(a.dataDir, "audit.log"), 0); err == nil {
+		if entries, _, err := al.ReadPaged(0, 50); err == nil && len(entries) > 0 {
+			for i := len(entries) - 1; i >= 0 && len(recent) < 3; i-- {
+				recent = append(recent, entries[i])
 			}
 		}
 	}
@@ -293,6 +321,10 @@ func (a *App) refreshState() {
 	a.manifest = m
 	a.devices = items
 	a.adminCount = adminCount
+	a.hubOnline = hubOK
+	if len(recent) > 0 {
+		a.recentAudit = recent
+	}
 	if a.selectedDev >= len(items) {
 		a.selectedDev = 0
 	}
@@ -352,6 +384,49 @@ func (a *App) handleEvents(gtx layout.Context) {
 			a.refreshState()
 			a.setBusy(false, "Devices updated.")
 		}()
+	}
+	if a.copyGroupBtn.Clicked(gtx) && a.manifest != nil {
+		gtx.Execute(clipboard.WriteCmd{
+			Type: "text/plain",
+			Data: io.NopCloser(strings.NewReader(a.manifest.GroupID)),
+		})
+		a.setBusy(false, "Group ID copied to clipboard.")
+	}
+	if a.avatarBtn.Clicked(gtx) || a.bannerDetailsBtn.Clicked(gtx) {
+		a.activeTab = tabSecurity
+	}
+	if a.seeAllAuditBtn.Clicked(gtx) {
+		a.activeTab = tabAudit
+		if a.enrolled && len(a.auditRows) == 0 {
+			a.setBusy(true, "Loading audit log...")
+			go a.doLoadAudit()
+		}
+	}
+	if a.qaFilesBtn.Clicked(gtx) {
+		a.activeTab = tabFiles
+		if a.enrolled {
+			a.currentPath = ""
+			a.fileStatus = "Loading folders..."
+			a.setBusy(true, "")
+			go a.doListFiles()
+		}
+	}
+	if a.qaTermBtn.Clicked(gtx) {
+		a.activeTab = tabTerminal
+	}
+	if a.qaPermBtn.Clicked(gtx) {
+		a.activeTab = tabJoinPerms
+	}
+	if a.qaActBtn.Clicked(gtx) {
+		a.activeTab = tabActions
+	}
+	quickCmds := []string{"uptime", "disk", "memory", "status"}
+	for i := range a.termQuickBtns {
+		if a.termQuickBtns[i].Clicked(gtx) {
+			a.actIDEd.SetText(quickCmds[i])
+			a.setBusy(true, "Running "+quickCmds[i]+"...")
+			go a.doRunAction()
+		}
 	}
 	for i := range a.navBtns {
 		if a.navBtns[i].Clicked(gtx) {
@@ -495,8 +570,8 @@ func (a *App) layout(gtx layout.Context) layout.Dimensions {
 
 	return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Min.X = gtx.Dp(235)
-			gtx.Constraints.Max.X = gtx.Dp(235)
+			gtx.Constraints.Min.X = gtx.Dp(216)
+			gtx.Constraints.Max.X = gtx.Dp(216)
 			return a.layoutSidebar(gtx)
 		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -508,7 +583,7 @@ func (a *App) layout(gtx layout.Context) layout.Dimensions {
 					return animatedPulseBar(gtx, a.pal, busy)
 				}),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return layout.UniformInset(unit.Dp(24)).Layout(gtx, a.layoutMain)
+					return layout.Inset{Top: unit.Dp(18), Bottom: unit.Dp(20), Left: unit.Dp(24), Right: unit.Dp(24)}.Layout(gtx, a.layoutMain)
 				}),
 			)
 		}),
@@ -516,69 +591,217 @@ func (a *App) layout(gtx layout.Context) layout.Dimensions {
 }
 
 func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
-	return fillBox(gtx, a.pal.Sidebar, a.pal.Border, 0, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			labels := []string{"Devices", "Files", "Join & Permissions", "Actions", "Audit Log", "Group & Lock"}
+	return fillBox(gtx, a.pal.Sidebar, a.pal.Sidebar, 0, func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Top: unit.Dp(20), Bottom: unit.Dp(16), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			primaryNav := []struct {
+				icon  string
+				label string
+			}{
+				{"home", "Home"},
+				{"files", "Files"},
+				{"actions", "Actions"},
+				{"terminal", "Terminal"},
+				{"shield", "Permissions"},
+				{"audit", "Audit Log"},
+			}
+			secondaryNav := []struct {
+				icon  string
+				label string
+				idx   int
+			}{
+				{"settings", "Settings", 6},
+				{"info", "About", 7},
+			}
+
 			children := []layout.FlexChild{
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							t := material.H6(a.th, "MyMesh")
-							t.Color = a.pal.Primary
-							return t.Layout(gtx)
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							mode := "Light"
-							if !a.pal.Dark {
-								mode = "Dark"
-							}
-							return actionBtn(gtx, a.th, &a.themeBtn, mode, a.pal.Surface2, a.pal.Text)
-						}),
-					)
+					return layout.Inset{Left: unit.Dp(6), Bottom: unit.Dp(22)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return drawMeshLogo(gtx, a.pal.Primary, unit.Dp(24))
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								t := material.H6(a.th, "MyMesh")
+								t.Color = a.pal.SidebarText
+								t.TextSize = unit.Sp(17)
+								return t.Layout(gtx)
+							}),
+						)
+					})
 				}),
-				layout.Rigid(layout.Spacer{Height: unit.Dp(18)}.Layout),
 			}
-			for i, name := range labels {
+			for i, item := range primaryNav {
 				idx := i
+				it := item
 				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return navButton(gtx, a.th, a.pal, &a.navBtns[idx], name, a.enrolled && a.activeTab == navTab(idx))
+					return sidebarNavButton(gtx, a.th, a.pal, &a.navBtns[idx], it.icon, it.label, a.enrolled && a.activeTab == navTab(idx))
 				}))
 			}
 			children = append(children,
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return layout.Dimensions{Size: gtx.Constraints.Min} }),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					a.mu.Lock()
-					unlocked := a.unlockedAdmin != nil
-					enrolled := a.enrolled
-					a.mu.Unlock()
-					if !enrolled {
-						return layout.Dimensions{}
-					}
-					if unlocked {
-						return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return pillBadge(gtx, a.th, "Admin Unlocked", a.pal.PrimaryBg, a.pal.Primary)
-						})
-					}
-					return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return pillBadge(gtx, a.th, "Admin Locked", a.pal.Surface2, a.pal.Muted)
-					})
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					return layout.Dimensions{Size: gtx.Constraints.Min}
 				}),
+			)
+			for _, item := range secondaryNav {
+				it := item
+				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return sidebarNavButton(gtx, a.th, a.pal, &a.navBtns[it.idx], it.icon, it.label, a.enrolled && a.activeTab == navTab(it.idx))
+				}))
+			}
+			children = append(children,
+				layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					hubTxt := "Not enrolled"
-					if a.enrolled {
-						hubTxt = "Hub: " + a.hubAddr
+					title := "Mesh Secure"
+					sub := "End-to-End Encrypted"
+					if !a.enrolled {
+						title = "Setup Required"
+						sub = "Create or join a group"
 					}
-					return fillBox(gtx, a.pal.Surface2, a.pal.Border, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
-						return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							l := material.Caption(a.th, hubTxt)
-							l.Color = a.pal.Muted
-							return l.Layout(gtx)
+					return fillBox(gtx, a.pal.SidebarCard, a.pal.SidebarBorder, unit.Dp(11), func(gtx layout.Context) layout.Dimensions {
+						return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(12), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return drawNavIcon(gtx, "shield", a.pal.Primary, unit.Dp(18))
+								}),
+								layout.Rigid(layout.Spacer{Width: unit.Dp(9)}.Layout),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+											l := material.Body2(a.th, title)
+											l.Color = a.pal.SidebarText
+											l.TextSize = unit.Sp(12)
+											return l.Layout(gtx)
+										}),
+										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+											l := material.Caption(a.th, sub)
+											l.Color = a.pal.SidebarMuted
+											l.TextSize = unit.Sp(10)
+											return l.Layout(gtx)
+										}),
+									)
+								}),
+							)
 						})
 					})
 				}),
 			)
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 		})
+	})
+}
+
+func (a *App) layoutTopBar(gtx layout.Context) layout.Dimensions {
+	a.mu.Lock()
+	m := a.manifest
+	id := a.identity
+	hubOK := a.hubOnline
+	a.mu.Unlock()
+
+	groupShort := "—"
+	if m != nil && m.GroupID != "" {
+		if len(m.GroupID) > 10 {
+			groupShort = strings.ToUpper(m.GroupID[:4] + "-" + m.GroupID[4:8])
+		} else {
+			groupShort = strings.ToUpper(m.GroupID)
+		}
+	}
+
+	initials := "MM"
+	if m != nil && id != nil {
+		for _, d := range m.Devices {
+			if d.ID == id.DeviceID && len(d.Name) > 0 {
+				parts := strings.Fields(d.Name)
+				if len(parts) >= 2 {
+					initials = strings.ToUpper(parts[0][:1] + parts[1][:1])
+				} else if len(d.Name) >= 2 {
+					initials = strings.ToUpper(d.Name[:2])
+				} else {
+					initials = strings.ToUpper(d.Name[:1])
+				}
+				break
+			}
+		}
+	}
+
+	hubText := "Hub Connected"
+	hubDot := a.pal.Primary
+	if !hubOK {
+		hubText = "Hub Offline"
+		hubDot = a.pal.WarnFg
+	}
+
+	return layout.Inset{Bottom: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						h := material.H5(a.th, "MyMesh")
+						h.Color = a.pal.Text
+						h.TextSize = unit.Sp(22)
+						return h.Layout(gtx)
+					}),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								l := material.Caption(a.th, "Group: "+groupShort)
+								l.Color = a.pal.Muted
+								l.TextSize = unit.Sp(12)
+								return l.Layout(gtx)
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return a.copyGroupBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return fillBox(gtx, a.pal.Surface2, a.pal.Border, unit.Dp(5), func(gtx layout.Context) layout.Dimensions {
+										return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											l := material.Caption(a.th, "Copy")
+											l.Color = a.pal.Muted
+											l.TextSize = unit.Sp(10)
+											return l.Layout(gtx)
+										})
+									})
+								})
+							}),
+						)
+					}),
+				)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return dotPillBadge(gtx, a.th, hubText, a.pal.Surface2, a.pal.Border, hubDot, a.pal.Text)
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return fillBox(gtx, a.pal.Surface2, a.pal.Border, unit.Dp(99), func(gtx layout.Context) layout.Dimensions {
+							return a.themeBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								sz := gtx.Dp(32)
+								gtx.Constraints.Min = image.Pt(sz, sz)
+								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return drawNavIcon(gtx, "moon", a.pal.Text, unit.Dp(15))
+								})
+							})
+						})
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return fillBox(gtx, a.pal.PrimaryBg, a.pal.PrimaryBorder, unit.Dp(99), func(gtx layout.Context) layout.Dimensions {
+							return a.avatarBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								sz := gtx.Dp(32)
+								gtx.Constraints.Min = image.Pt(sz, sz)
+								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									l := material.Caption(a.th, initials)
+									l.Color = a.pal.PrimaryDark
+									l.TextSize = unit.Sp(12)
+									return l.Layout(gtx)
+								})
+							})
+						})
+					}),
+				)
+			}),
+		)
 	})
 }
 
@@ -596,7 +819,7 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(16)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return actionBtn(gtx, a.th, &a.dismissWordsBtn, "I Wrote Them Down", a.pal.Primary, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+						return actionBtn(gtx, a.th, &a.dismissWordsBtn, "I Wrote Them Down", a.pal.PrimaryDark, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
 					}),
 				)
 			})
@@ -607,19 +830,8 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 		return a.layoutOnboarding(gtx)
 	}
 
-	var sections []func(layout.Context) layout.Dimensions
-	if a.adminCount < 2 {
-		sections = append(sections, func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return fillBox(gtx, a.pal.WarnBg, a.pal.WarnFg, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
-					return layout.UniformInset(unit.Dp(11)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						l := material.Body2(a.th, "Single admin only — add a 2nd admin or back up your 24 recovery words.")
-						l.Color = a.pal.WarnFg
-						return l.Layout(gtx)
-					})
-				})
-			})
-		})
+	sections := []func(layout.Context) layout.Dimensions{
+		a.layoutTopBar,
 	}
 	a.mu.Lock()
 	statusMsg := a.statusMsg
@@ -637,14 +849,18 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 		sections = append(sections, a.layoutDevicesTab()...)
 	case tabFiles:
 		sections = append(sections, a.layoutFilesTab()...)
-	case tabJoinPerms:
-		sections = append(sections, a.layoutJoinPermsTab()...)
 	case tabActions:
 		sections = append(sections, a.layoutActionsTab()...)
+	case tabTerminal:
+		sections = append(sections, a.layoutTerminalTab()...)
+	case tabJoinPerms:
+		sections = append(sections, a.layoutJoinPermsTab()...)
 	case tabAudit:
 		sections = append(sections, a.layoutAuditTab()...)
 	case tabSecurity:
 		sections = append(sections, a.layoutSecurityTab()...)
+	case tabAbout:
+		sections = append(sections, a.layoutAboutTab()...)
 	}
 
 	return material.List(a.th, &a.mainList).Layout(gtx, len(sections), func(gtx layout.Context, i int) layout.Dimensions {
@@ -744,81 +960,604 @@ func (a *App) layoutOnboarding(gtx layout.Context) layout.Dimensions {
 func (a *App) layoutDevicesTab() []func(layout.Context) layout.Dimensions {
 	a.mu.Lock()
 	devs := a.devices
+	hubOK := a.hubOnline
+	recent := append([]core.AuditEntry(nil), a.recentAudit...)
 	a.mu.Unlock()
 
-	out := []func(layout.Context) layout.Dimensions{
-		func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
-					layout.Rigid(material.H5(a.th, fmt.Sprintf("Devices (%d)", len(devs))).Layout),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return actionBtn(gtx, a.th, &a.refreshBtn, "Refresh", a.pal.Surface2, a.pal.Text)
-					}),
-				)
-			})
-		},
+	onlineCount := 0
+	for _, d := range devs {
+		if d.Online {
+			onlineCount++
+		}
 	}
-	for i := range devs {
-		idx := i
-		out = append(out, func(gtx layout.Context) layout.Dimensions {
-			d := &a.devices[idx]
-			return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-					return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						status := "Offline"
-						badgeBg := a.pal.Surface2
-						badgeFg := a.pal.Offline
-						if d.Online {
-							status = "Online"
-							badgeBg = a.pal.PrimaryBg
-							badgeFg = a.pal.Primary
-						}
-						shortID := d.ID
-						if len(shortID) > 18 {
-							shortID = shortID[:12] + "..." + shortID[len(shortID)-6:]
-						}
-						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+
+	out := []func(layout.Context) layout.Dimensions{
+		// 1. Security Status Banner
+		func(gtx layout.Context) layout.Dimensions {
+			bg := a.pal.PrimaryBg
+			border := a.pal.PrimaryBorder
+			iconCol := a.pal.PrimaryDark
+			title := "All systems are secure"
+			sub := "Your devices are connected and ready to use."
+			if !hubOK && len(devs) > 0 {
+				bg = a.pal.WarnBg
+				border = a.pal.WarnFg
+				iconCol = a.pal.WarnFg
+				title = "Hub connection offline"
+				sub = fmt.Sprintf("%d devices enrolled · Waiting for Hub (%s)", len(devs), a.hubAddr)
+			} else if len(devs) > 0 {
+				sub = fmt.Sprintf("Your devices are connected and ready to use (%d/%d online).", onlineCount, len(devs))
+			}
+			return layout.Inset{Bottom: unit.Dp(18)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return fillBox(gtx, bg, border, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: unit.Dp(13), Bottom: unit.Dp(13), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-											layout.Rigid(material.Subtitle1(a.th, d.Name).Layout),
-											layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
-											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return pillBadge(gtx, a.th, status, badgeBg, badgeFg)
-											}),
-											layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return pillBadge(gtx, a.th, d.Platform+" · "+d.Role, a.pal.Surface2, a.pal.Muted)
-											}),
-										)
+										return drawNavIcon(gtx, "shield", iconCol, unit.Dp(26))
 									}),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return layout.Flex{}.Layout(gtx,
+										return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return actionBtn(gtx, a.th, &d.FilesBtn, "Files", a.pal.PrimaryBg, a.pal.Primary)
+												l := material.Body1(a.th, title)
+												l.Color = a.pal.Text
+												l.TextSize = unit.Sp(14)
+												return l.Layout(gtx)
 											}),
-											layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+											layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return actionBtn(gtx, a.th, &d.ActBtn, "Actions", a.pal.Surface2, a.pal.Text)
+												l := material.Caption(a.th, sub)
+												l.Color = a.pal.Muted
+												l.TextSize = unit.Sp(12)
+												return l.Layout(gtx)
 											}),
 										)
 									}),
 								)
 							}),
-							layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								l := material.Caption(a.th, "ID: "+shortID)
-								l.Color = a.pal.Muted
-								return l.Layout(gtx)
+								return outlineBtn(gtx, a.th, a.pal, &a.bannerDetailsBtn, "View Details  ->")
 							}),
 						)
 					})
 				})
 			})
+		},
+		// 2. My Devices Section Header
+		func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						h := material.Subtitle1(a.th, "My Devices")
+						h.Color = a.pal.Text
+						h.TextSize = unit.Sp(16)
+						return h.Layout(gtx)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return outlineBtn(gtx, a.th, a.pal, &a.refreshBtn, "Refresh")
+					}),
+				)
+			})
+		},
+	}
+
+	// 3. Device Cards Grid (3 columns per row)
+	for start := 0; start < len(devs); start += 3 {
+		end := start + 3
+		if end > len(devs) {
+			end = len(devs)
+		}
+		rowStart, rowEnd := start, end
+		out = append(out, func(gtx layout.Context) layout.Dimensions {
+			var cols []layout.FlexChild
+			for idx := rowStart; idx < rowEnd; idx++ {
+				if idx > rowStart {
+					cols = append(cols, layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout))
+				}
+				devIdx := idx
+				cols = append(cols, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					d := &a.devices[devIdx]
+					return a.layoutDeviceCard(gtx, d)
+				}))
+			}
+			for pad := rowEnd - rowStart; pad < 3; pad++ {
+				cols = append(cols,
+					layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						return layout.Dimensions{}
+					}),
+				)
+			}
+			return layout.Inset{Bottom: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, cols...)
+			})
 		})
 	}
+
+	// 4. Bottom Two-Column Row: Recent Activity + Quick Actions
+	out = append(out, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+			layout.Flexed(11, func(gtx layout.Context) layout.Dimensions {
+				return a.layoutRecentActivityCard(gtx, recent)
+			}),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+			layout.Flexed(9, func(gtx layout.Context) layout.Dimensions {
+				return a.layoutQuickActionsCard(gtx)
+			}),
+		)
+	})
 	return out
+}
+
+func (a *App) layoutDeviceCard(gtx layout.Context, d *deviceItem) layout.Dimensions {
+	statusTxt := "Offline"
+	badgeBg := a.pal.Surface2
+	badgeBorder := a.pal.Border
+	dotCol := a.pal.Offline
+	fg := a.pal.Offline
+	if d.Online {
+		statusTxt = "Online"
+		badgeBg = a.pal.PrimaryBg
+		badgeBorder = a.pal.PrimaryBorder
+		dotCol = a.pal.Primary
+		fg = a.pal.PrimaryDark
+	}
+	sub := formatPlatformName(d.Platform) + "  •  " + formatRoleName(d.Role)
+
+	return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Alignment: layout.Start, Spacing: layout.SpaceBetween}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return drawOSBadge(gtx, a.pal, d.Platform)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return dotPillBadge(gtx, a.th, statusTxt, badgeBg, badgeBorder, dotCol, fg)
+						}),
+					)
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					l := material.Subtitle1(a.th, d.Name)
+					l.Color = a.pal.Text
+					l.TextSize = unit.Sp(15)
+					return l.Layout(gtx)
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(3)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					l := material.Caption(a.th, sub)
+					l.Color = a.pal.Muted
+					l.TextSize = unit.Sp(12)
+					return l.Layout(gtx)
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					bg := a.pal.Surface
+					if d.FilesBtn.Hovered() {
+						bg = a.pal.Surface2
+					}
+					return fillBox(gtx, bg, a.pal.Border, unit.Dp(9), func(gtx layout.Context) layout.Dimensions {
+						return d.FilesBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.X = gtx.Constraints.Max.X
+							return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										l := material.Body2(a.th, "Open")
+										l.Color = a.pal.Text
+										l.TextSize = unit.Sp(12.5)
+										return l.Layout(gtx)
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										l := material.Body2(a.th, "->")
+										l.Color = a.pal.Text
+										l.TextSize = unit.Sp(12.5)
+										return l.Layout(gtx)
+									}),
+								)
+							})
+						})
+					})
+				}),
+			)
+		})
+	})
+}
+
+func (a *App) layoutRecentActivityCard(gtx layout.Context, recent []core.AuditEntry) layout.Dimensions {
+	return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			rows := []layout.FlexChild{
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								l := material.Subtitle1(a.th, "Recent Activity")
+								l.Color = a.pal.Text
+								l.TextSize = unit.Sp(15)
+								return l.Layout(gtx)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return a.seeAllAuditBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									l := material.Body2(a.th, "See All  ->")
+									l.Color = a.pal.Secondary
+									l.TextSize = unit.Sp(12)
+									return l.Layout(gtx)
+								})
+							}),
+						)
+					})
+				}),
+			}
+
+			if len(recent) == 0 {
+				rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						l := material.Body2(a.th, "No recent activity yet. Browse files or run an action.")
+						l.Color = a.pal.Muted
+						l.TextSize = unit.Sp(12.5)
+						return l.Layout(gtx)
+					})
+				}))
+			} else {
+				for i, entry := range recent {
+					e := entry
+					idx := i
+					rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return a.layoutActivityRow(gtx, e, idx < len(recent)-1)
+					}))
+				}
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+		})
+	})
+}
+
+func (a *App) layoutActivityRow(gtx layout.Context, e core.AuditEntry, divider bool) layout.Dimensions {
+	iconKind := "terminal"
+	iconBg := a.pal.PurpleBg
+	iconFg := a.pal.Purple
+	switch {
+	case strings.Contains(e.Capability, "write"), strings.Contains(e.Capability, "upload"):
+		iconKind = "upload"
+		iconBg = a.pal.PrimaryBg
+		iconFg = a.pal.PrimaryDark
+	case strings.Contains(e.Capability, "read"), strings.Contains(e.Capability, "list"):
+		iconKind = "download"
+		iconBg = a.pal.SecondaryBg
+		iconFg = a.pal.Secondary
+	}
+	desc := formatAuditSummary(e)
+	ago := formatRelativeTime(e.Time)
+
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return fillBox(gtx, iconBg, iconBg, unit.Dp(7), func(gtx layout.Context) layout.Dimensions {
+									sz := gtx.Dp(26)
+									gtx.Constraints.Min = image.Pt(sz, sz)
+									return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return drawNavIcon(gtx, iconKind, iconFg, unit.Dp(13))
+									})
+								})
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+								l := material.Body2(a.th, desc)
+								l.Color = a.pal.Text
+								l.TextSize = unit.Sp(12.5)
+								l.MaxLines = 1
+								return l.Layout(gtx)
+							}),
+						)
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						l := material.Caption(a.th, ago)
+						l.Color = a.pal.Muted
+						l.TextSize = unit.Sp(11.5)
+						return l.Layout(gtx)
+					}),
+				)
+			})
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if !divider {
+				return layout.Dimensions{}
+			}
+			h := gtx.Dp(1)
+			w := gtx.Constraints.Max.X
+			paint.FillShape(gtx.Ops, a.pal.Border, clip.Rect{Max: image.Pt(w, h)}.Op())
+			return layout.Dimensions{Size: image.Pt(w, h)}
+		}),
+	)
+}
+
+func (a *App) layoutQuickActionsCard(gtx layout.Context) layout.Dimensions {
+	return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						l := material.Subtitle1(a.th, "Quick Actions")
+						l.Color = a.pal.Text
+						l.TextSize = unit.Sp(15)
+						return l.Layout(gtx)
+					})
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return a.layoutQuickTile(gtx, &a.qaFilesBtn, "files", a.pal.SecondaryBg, a.pal.Secondary, "Browse Files")
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return a.layoutQuickTile(gtx, &a.qaTermBtn, "terminal", a.pal.PurpleBg, a.pal.Purple, "Open Terminal")
+						}),
+					)
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return a.layoutQuickTile(gtx, &a.qaPermBtn, "shield", a.pal.PrimaryBg, a.pal.PrimaryDark, "Manage Permissions")
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return a.layoutQuickTile(gtx, &a.qaActBtn, "play", a.pal.WarnBg, a.pal.WarnFg, "Run Action")
+						}),
+					)
+				}),
+			)
+		})
+	})
+}
+
+func (a *App) layoutQuickTile(gtx layout.Context, btn *widget.Clickable, iconKind string, iconBg, iconFg color.NRGBA, label string) layout.Dimensions {
+	bg := a.pal.Bg
+	if btn.Hovered() {
+		bg = a.pal.Surface2
+	}
+	return fillBox(gtx, bg, a.pal.Border, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
+		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			return layout.Inset{Top: unit.Dp(11), Bottom: unit.Dp(11), Left: unit.Dp(12), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return fillBox(gtx, iconBg, iconBg, unit.Dp(7), func(gtx layout.Context) layout.Dimensions {
+							sz := gtx.Dp(26)
+							gtx.Constraints.Min = image.Pt(sz, sz)
+							return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return drawNavIcon(gtx, iconKind, iconFg, unit.Dp(13))
+							})
+						})
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						l := material.Body2(a.th, label)
+						l.Color = a.pal.Text
+						l.TextSize = unit.Sp(12.5)
+						l.MaxLines = 1
+						return l.Layout(gtx)
+					}),
+				)
+			})
+		})
+	})
+}
+
+func (a *App) layoutTerminalTab() []func(layout.Context) layout.Dimensions {
+	a.mu.Lock()
+	devs := a.devices
+	outText := a.actOutput
+	a.mu.Unlock()
+
+	targetName := "none"
+	if a.selectedDev >= 0 && a.selectedDev < len(devs) {
+		targetName = devs[a.selectedDev].Name
+	}
+
+	return []func(layout.Context) layout.Dimensions{
+		func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, material.H5(a.th, "Remote Terminal & Quick Commands").Layout)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+				return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					quickLabels := []string{"uptime", "disk", "memory", "status"}
+					var btns []layout.FlexChild
+					for i, lbl := range quickLabels {
+						if i > 0 {
+							btns = append(btns, layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout))
+						}
+						idx := i
+						text := lbl
+						btns = append(btns, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return outlineBtn(gtx, a.th, a.pal, &a.termQuickBtns[idx], text)
+						}))
+					}
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							l := material.Body2(a.th, "Target device: "+targetName)
+							l.Color = a.pal.Muted
+							return l.Layout(gtx)
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, btns...)
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return labeledInput(gtx, a.th, a.pal, "Command / Action ID", &a.actIDEd, "uptime, disk, memory, status")
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return actionBtn(gtx, a.th, &a.runActBtn, "Run Command", a.pal.PrimaryDark, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							if outText == "" {
+								outText = "Select a quick command above or enter an allowlisted action ID."
+							}
+							return fillBox(gtx, a.pal.Sidebar, a.pal.Border, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
+								return layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									l := material.Caption(a.th, outText)
+									l.Color = a.pal.SidebarText
+									return l.Layout(gtx)
+								})
+							})
+						}),
+					)
+				})
+			})
+		},
+	}
+}
+
+func (a *App) layoutAboutTab() []func(layout.Context) layout.Dimensions {
+	a.mu.Lock()
+	m := a.manifest
+	id := a.identity
+	a.mu.Unlock()
+
+	devID := "Not enrolled"
+	if id != nil {
+		devID = id.DeviceID
+	}
+	groupID := "—"
+	if m != nil {
+		groupID = m.GroupID
+	}
+
+	return []func(layout.Context) layout.Dimensions{
+		func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, material.H5(a.th, "About MyMesh").Layout)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+				return layout.UniformInset(unit.Dp(18)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(material.Subtitle1(a.th, "MyMesh Encrypted Device Mesh").Layout),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							l := material.Body2(a.th, "Zero-trust peer-to-peer file transfer, remote actions, and encrypted device management across Windows, Linux, and Android.")
+							l.Color = a.pal.Muted
+							return l.Layout(gtx)
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							l := material.Caption(a.th, "Transport: QUIC + TLS 1.3 (Ed25519 mutual device auth)")
+							l.Color = a.pal.Text
+							return l.Layout(gtx)
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							l := material.Caption(a.th, "Local Device ID: "+devID)
+							l.Color = a.pal.Muted
+							return l.Layout(gtx)
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							l := material.Caption(a.th, "Group ID: "+groupID)
+							l.Color = a.pal.Muted
+							return l.Layout(gtx)
+						}),
+					)
+				})
+			})
+		},
+	}
+}
+
+func formatPlatformName(p string) string {
+	switch strings.ToLower(p) {
+	case "windows":
+		return "Windows"
+	case "linux":
+		return "Linux"
+	case "android":
+		return "Android"
+	default:
+		if p == "" {
+			return "Device"
+		}
+		return strings.ToUpper(p[:1]) + p[1:]
+	}
+}
+
+func formatRoleName(r string) string {
+	switch strings.ToLower(r) {
+	case "admin":
+		return "Admin"
+	case "member":
+		return "Member"
+	default:
+		if r == "" {
+			return "Member"
+		}
+		return strings.ToUpper(r[:1]) + r[1:]
+	}
+}
+
+func formatAuditSummary(e core.AuditEntry) string {
+	switch {
+	case strings.Contains(e.Capability, "write"):
+		return "Uploaded " + filepath.Base(e.Target)
+	case strings.Contains(e.Capability, "read"):
+		return "Downloaded " + filepath.Base(e.Target)
+	case strings.Contains(e.Capability, "list"):
+		if e.Target == "" {
+			return "Browsed shared folders"
+		}
+		return "Browsed " + e.Target
+	case strings.Contains(e.Capability, "actions"):
+		return "Ran action: " + e.Target
+	default:
+		if e.Target != "" {
+			return e.Capability + ": " + e.Target
+		}
+		return e.Capability
+	}
+}
+
+func formatRelativeTime(ts string) string {
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		return ""
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d hr ago", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%d d ago", int(d.Hours()/24))
+	}
+}
+
+func (a *App) recordActivity(capability, target, result string) {
+	entry := core.AuditEntry{
+		Time:       time.Now().UTC().Format(time.RFC3339),
+		Capability: capability,
+		Target:     target,
+		Result:     result,
+	}
+	a.mu.Lock()
+	a.recentAudit = append([]core.AuditEntry{entry}, a.recentAudit...)
+	if len(a.recentAudit) > 3 {
+		a.recentAudit = a.recentAudit[:3]
+	}
+	a.mu.Unlock()
 }
 
 func (a *App) layoutFilesTab() []func(layout.Context) layout.Dimensions {
@@ -1620,6 +2359,7 @@ func (a *App) doDownload(vpath, baseName string) {
 		a.fileStatus = err.Error()
 		a.mu.Unlock()
 	} else {
+		a.recordActivity(core.CapFilesRead, baseName, "ok")
 		a.mu.Lock()
 		a.fileStatus = fmt.Sprintf("Downloaded %s -> %s", formatBytes(n), dest)
 		a.mu.Unlock()
@@ -1668,6 +2408,7 @@ func (a *App) doUploadWithPicker() {
 		a.mu.Unlock()
 		a.setBusy(false, "")
 	} else {
+		a.recordActivity(core.CapFilesWrite, filepath.Base(localPath), "ok")
 		a.mu.Lock()
 		a.fileStatus = "Uploaded -> " + remotePath
 		a.mu.Unlock()
@@ -1686,13 +2427,15 @@ func (a *App) doRunAction() {
 		a.setBusy(false, "")
 		return
 	}
-	res, err := core.RemoteRunAction(ctx, conn, strings.TrimSpace(a.actIDEd.Text()), nil)
+	actionID := strings.TrimSpace(a.actIDEd.Text())
+	res, err := core.RemoteRunAction(ctx, conn, actionID, nil)
 	if err != nil {
 		a.dropCachedPeer(peerID)
 		a.mu.Lock()
 		a.actOutput = err.Error()
 		a.mu.Unlock()
 	} else {
+		a.recordActivity(core.CapActionsRun, actionID, "ok")
 		a.mu.Lock()
 		a.actOutput = fmt.Sprintf("Exit: %d\n\n%s", res.ExitCode, res.Output)
 		a.mu.Unlock()
