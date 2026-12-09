@@ -343,6 +343,8 @@ func cmdRun(args []string) error {
 							m = newM
 							peerSet.Replace(peerIDs(newM)...)
 							fileSrv.UpdateManifest(newM)
+							ar.UpdateManifest(newM)
+							shellGate.UpdateManifest(newM)
 						}
 					}
 				}

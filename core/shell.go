@@ -33,6 +33,13 @@ func NewShellGate(selfID string, m *Manifest, allowShell bool, audit *AuditLogge
 	}
 }
 
+// UpdateManifest updates the manifest used for shell authorization.
+func (sg *ShellGate) UpdateManifest(m *Manifest) {
+	sg.mu.Lock()
+	sg.manifest = m
+	sg.mu.Unlock()
+}
+
 // AcquireSession checks manifest grant, local opt-in, and session limit (max 3).
 // On success it returns a release function that logs session end.
 func (sg *ShellGate) AcquireSession(requesterID string) (func(), error) {

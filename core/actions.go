@@ -69,6 +69,13 @@ func NewActionRunner(selfID string, m *Manifest, defs []ActionDef, audit *AuditL
 	}, nil
 }
 
+// UpdateManifest atomically updates the manifest used for actions.run authorization.
+func (ar *ActionRunner) UpdateManifest(m *Manifest) {
+	ar.mu.Lock()
+	ar.manifest = m
+	ar.mu.Unlock()
+}
+
 // Run executes actionID with params if authorized by the manifest (S4, S8).
 func (ar *ActionRunner) Run(ctx context.Context, requesterID, actionID string, params map[string]string) (*ActionResult, error) {
 	ar.mu.RLock()
