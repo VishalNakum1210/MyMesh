@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -258,8 +259,15 @@ func cmdRun(args []string) error {
 	}
 
 	var actionDefs []core.ActionDef
-	if *actionsPath != "" {
-		b, err := os.ReadFile(*actionsPath)
+	actFile := *actionsPath
+	if actFile == "" {
+		candidate := filepath.Join(*dataDir, "actions.json")
+		if _, err := os.Stat(candidate); err == nil {
+			actFile = candidate
+		}
+	}
+	if actFile != "" {
+		b, err := os.ReadFile(actFile)
 		if err != nil {
 			return err
 		}
@@ -303,6 +311,13 @@ func cmdRun(args []string) error {
 	fileSrv := core.NewFileServer(id.DeviceID, m, st, al)
 	shellGate := core.NewShellGate(id.DeviceID, m, *allowShell, al)
 
+	var manifestMu sync.RWMutex
+	curManifest := func() *core.Manifest {
+		manifestMu.RLock()
+		defer manifestMu.RUnlock()
+		return m
+	}
+
 	hubAddrVal := *hubAddr
 	if hubAddrVal == "" {
 		if b, err := os.ReadFile(filepath.Join(*dataDir, "ui.json")); err == nil {
@@ -338,9 +353,11 @@ func cmdRun(args []string) error {
 							}
 						}
 					}
-					if chain, err := hc.GetManifests(m.GroupID, m.Version+1, id.DeviceID, id.Alg, id.Signer); err == nil && len(chain) > 0 {
+					if chain, err := hc.GetManifests(curManifest().GroupID, curManifest().Version+1, id.DeviceID, id.Alg, id.Signer); err == nil && len(chain) > 0 {
 						if _, newM, err := store.AcceptChain(chain); err == nil {
+							manifestMu.Lock()
 							m = newM
+							manifestMu.Unlock()
 							peerSet.Replace(peerIDs(newM)...)
 							fileSrv.UpdateManifest(newM)
 							ar.UpdateManifest(newM)
@@ -382,8 +399,9 @@ func cmdRun(args []string) error {
 				case core.StreamShell:
 					go core.HandleShellStream(ctx, c, s, shellGate)
 				case core.StreamControl:
-					go core.HandleControlStream(c, s, m, id.DeviceID, al, func(dm core.DestroyMessage) error {
-						if err := ts.AcceptDestroy(m, dm, manifestPath); err != nil {
+					cm := curManifest()
+					go core.HandleControlStream(c, s, cm, id.DeviceID, al, func(dm core.DestroyMessage) error {
+						if err := ts.AcceptDestroy(cm, dm, manifestPath); err != nil {
 							return err
 						}
 						cancel()
