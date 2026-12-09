@@ -3,6 +3,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -159,4 +160,88 @@ func (s *LocalStorage) FreeSpaceBytes(alias string) (uint64, error) {
 		return 0, err
 	}
 	return freeBytesAvail, nil
+}
+
+// PrepareWrite opens a .part file safely inside a jailed Windows directory for chunked/resumable writes.
+func (s *LocalStorage) PrepareWrite(vpath string, size uint64, overwrite bool) (*WriteHandle, error) {
+	alias, parts, err := SplitVirtualPath(vpath)
+	if err != nil || len(parts) == 0 {
+		return nil, fmt.Errorf("%w: invalid write path", ErrPathDenied)
+	}
+	fileName := parts[len(parts)-1]
+	if isHiddenPartFile(fileName) {
+		return nil, fmt.Errorf("%w: reserved extension", ErrPathDenied)
+	}
+	rootDir, ok := s.roots[alias]
+	if !ok {
+		return nil, fmt.Errorf("%w: unknown root alias", ErrPathDenied)
+	}
+	free, err := s.FreeSpaceBytes(alias)
+	if err != nil {
+		return nil, err
+	}
+	if free < size {
+		return nil, ErrNoSpace
+	}
+
+	if err := checkNoReparsePoint(rootDir); err != nil {
+		return nil, err
+	}
+	cur := rootDir
+	for _, seg := range parts[:len(parts)-1] {
+		cur = filepath.Join(cur, seg)
+		if err := checkNoReparsePoint(cur); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrPathDenied, err)
+		}
+		di, err := os.Lstat(cur)
+		if err != nil || !di.IsDir() {
+			return nil, fmt.Errorf("%w: invalid parent directory", ErrPathDenied)
+		}
+	}
+
+	finalPath := filepath.Join(cur, fileName)
+	if fi, err := os.Lstat(finalPath); err == nil {
+		if err := checkNoReparsePoint(finalPath); err != nil {
+			return nil, err
+		}
+		if fi.IsDir() {
+			return nil, fmt.Errorf("%w: cannot overwrite directory", ErrPathDenied)
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, ErrNotRegular
+		}
+		if !overwrite {
+			return nil, ErrExists
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	partPath := finalPath + ".part"
+	if _, err := os.Lstat(partPath); err == nil {
+		if err := checkNoReparsePoint(partPath); err != nil {
+			return nil, err
+		}
+	}
+	pf, err := os.OpenFile(partPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	statePath := partPath + ".state"
+
+	return &WriteHandle{
+		File:      pf,
+		StatePath: statePath,
+		CloseOnly: func() error { return pf.Close() },
+		Commit: func() error {
+			if err := pf.Close(); err != nil {
+				return err
+			}
+			if err := os.Rename(partPath, finalPath); err != nil {
+				return err
+			}
+			_ = os.Remove(statePath)
+			return nil
+		},
+	}, nil
 }

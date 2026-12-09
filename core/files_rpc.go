@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,43 +14,64 @@ import (
 	"sync"
 )
 
-const genericDeniedErr = "access denied"
+const (
+	genericDeniedErr         = "access denied"
+	MinChunkSize      uint32 = 256 << 10
+	MaxChunkSize      uint32 = 4 << 20
+	MaxConcurrentPeer        = 4
+)
 
 type fileRPCReq struct {
-	Op     string `json:"op"` // "list", "stat", "read"
-	Path   string `json:"path"`
-	Cursor int    `json:"cursor,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
-	Offset int64  `json:"offset,omitempty"`
-	Length int64  `json:"length,omitempty"`
+	Op        string `json:"op"` // "list", "stat", "read", "write_begin", "write_chunk", "write_end"
+	Path      string `json:"path"`
+	Cursor    int    `json:"cursor,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Offset    int64  `json:"offset,omitempty"`
+	Length    int64  `json:"length,omitempty"`
+	Size      uint64 `json:"size,omitempty"`
+	ChunkSize uint32 `json:"chunk_size,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+	Overwrite bool   `json:"overwrite,omitempty"`
+	Index     uint32 `json:"index,omitempty"`
+	Data      []byte `json:"data,omitempty"`
 }
 
 type fileRPCResp struct {
-	OK      bool        `json:"ok"`
-	Error   string      `json:"error,omitempty"`
-	Entries []FileEntry `json:"entries,omitempty"`
-	Next    int         `json:"next,omitempty"`
-	Entry   *FileEntry  `json:"entry,omitempty"`
-	DataB64 []byte      `json:"data,omitempty"`
-	EOF     bool        `json:"eof,omitempty"`
+	OK         bool        `json:"ok"`
+	Error      string      `json:"error,omitempty"`
+	Entries    []FileEntry `json:"entries,omitempty"`
+	Next       int         `json:"next,omitempty"`
+	Entry      *FileEntry  `json:"entry,omitempty"`
+	DataB64    []byte      `json:"data,omitempty"`
+	EOF        bool        `json:"eof,omitempty"`
+	HaveChunks []uint32    `json:"have_chunks,omitempty"`
+}
+
+type transferState struct {
+	Size      uint64          `json:"size"`
+	ChunkSize uint32          `json:"chunk_size"`
+	SHA256    string          `json:"sha256"`
+	Have      map[uint32]bool `json:"have"`
 }
 
 // FileServer enforces manifest permissions and serves Storage over StreamFiles (0x02).
 type FileServer struct {
-	mu       sync.RWMutex
-	selfID   string
-	manifest *Manifest
-	storage  Storage
-	audit    *AuditLogger
+	mu              sync.RWMutex
+	selfID          string
+	manifest        *Manifest
+	storage         Storage
+	audit           *AuditLogger
+	activeTransfers map[string]int
 }
 
 // NewFileServer creates a FileServer enforcing m on storage and logging to audit.
 func NewFileServer(selfID string, m *Manifest, st Storage, audit *AuditLogger) *FileServer {
 	return &FileServer{
-		selfID:   selfID,
-		manifest: m,
-		storage:  st,
-		audit:    audit,
+		selfID:          selfID,
+		manifest:        m,
+		storage:         st,
+		audit:           audit,
+		activeTransfers: make(map[string]int),
 	}
 }
 
@@ -143,6 +165,14 @@ func (fs *FileServer) HandleStream(conn Conn, s Stream) {
 		}
 		fs.logAudit(requesterID, capName, req.Path, "ok")
 		_ = fs.writeResp(s, fileRPCResp{OK: true, DataB64: data, EOF: eof})
+
+	case "write_begin":
+		if req.Overwrite && !Authorize(m, requesterID, fs.selfID, CapFilesOverwrite, alias) {
+			fs.logAudit(requesterID, CapFilesOverwrite, req.Path, "denied")
+			_ = fs.writeResp(s, fileRPCResp{OK: false, Error: genericDeniedErr})
+			return
+		}
+		fs.handleWriteSession(s, requesterID, req)
 	}
 }
 
@@ -152,9 +182,161 @@ func opToCap(op string) string {
 		return CapFilesList
 	case "read":
 		return CapFilesRead
+	case "write_begin":
+		return CapFilesWrite
 	default:
 		return ""
 	}
+}
+
+func (fs *FileServer) acquireTransferSlot(peerID string) bool {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if fs.activeTransfers[peerID] >= MaxConcurrentPeer {
+		return false
+	}
+	fs.activeTransfers[peerID]++
+	return true
+}
+
+func (fs *FileServer) releaseTransferSlot(peerID string) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if fs.activeTransfers[peerID] > 0 {
+		fs.activeTransfers[peerID]--
+	}
+}
+
+func (fs *FileServer) handleWriteSession(s Stream, requesterID string, begin fileRPCReq) {
+	if begin.ChunkSize == 0 {
+		begin.ChunkSize = Phase0ChunkSize
+	}
+	if begin.ChunkSize < MinChunkSize || begin.ChunkSize > MaxChunkSize || len(begin.SHA256) != 64 {
+		fs.logAudit(requesterID, CapFilesWrite, begin.Path, "denied_invalid_params")
+		_ = fs.writeResp(s, fileRPCResp{OK: false, Error: genericDeniedErr})
+		return
+	}
+	if !fs.acquireTransferSlot(requesterID) {
+		fs.logAudit(requesterID, CapFilesWrite, begin.Path, "denied_too_many_transfers")
+		_ = fs.writeResp(s, fileRPCResp{OK: false, Error: "too many concurrent transfers"})
+		return
+	}
+	defer fs.releaseTransferSlot(requesterID)
+
+	wh, err := fs.storage.PrepareWrite(begin.Path, begin.Size, begin.Overwrite)
+	if err != nil {
+		fs.logAudit(requesterID, CapFilesWrite, begin.Path, "denied_storage")
+		_ = fs.writeResp(s, fileRPCResp{OK: false, Error: genericDeniedErr})
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = wh.CloseOnly()
+		}
+	}()
+
+	st := loadOrInitTransferState(wh.StatePath, begin.Size, begin.ChunkSize, begin.SHA256, wh.File)
+	haveList := make([]uint32, 0, len(st.Have))
+	for idx, ok := range st.Have {
+		if ok {
+			haveList = append(haveList, idx)
+		}
+	}
+	if err := fs.writeResp(s, fileRPCResp{OK: true, HaveChunks: haveList}); err != nil {
+		return
+	}
+
+	totalChunks := uint32((begin.Size + uint64(begin.ChunkSize) - 1) / uint64(begin.ChunkSize))
+	for {
+		rb, err := ReadFrame(s, MaxFileFrameBytes)
+		if err != nil {
+			return
+		}
+		var req fileRPCReq
+		if err := json.Unmarshal(rb, &req); err != nil {
+			_ = fs.writeResp(s, fileRPCResp{OK: false, Error: "bad request"})
+			return
+		}
+		switch req.Op {
+		case "write_chunk":
+			if req.Index >= totalChunks || len(req.Data) == 0 || uint32(len(req.Data)) > begin.ChunkSize {
+				_ = fs.writeResp(s, fileRPCResp{OK: false, Error: "invalid chunk"})
+				return
+			}
+			sum := sha256.Sum256(req.Data)
+			if hex.EncodeToString(sum[:]) != req.SHA256 {
+				_ = fs.writeResp(s, fileRPCResp{OK: false, Error: "chunk hash mismatch"})
+				continue
+			}
+			off := int64(req.Index) * int64(begin.ChunkSize)
+			if _, err := wh.File.WriteAt(req.Data, off); err != nil {
+				_ = fs.writeResp(s, fileRPCResp{OK: false, Error: "write failed"})
+				return
+			}
+			st.Have[req.Index] = true
+			_ = saveTransferState(wh.StatePath, st)
+			if err := fs.writeResp(s, fileRPCResp{OK: true}); err != nil {
+				return
+			}
+
+		case "write_end":
+			if uint32(len(st.Have)) != totalChunks {
+				_ = fs.writeResp(s, fileRPCResp{OK: false, Error: "missing chunks"})
+				return
+			}
+			if _, err := wh.File.Seek(0, io.SeekStart); err != nil {
+				_ = fs.writeResp(s, fileRPCResp{OK: false, Error: "verify failed"})
+				return
+			}
+			h := sha256.New()
+			if _, err := io.CopyN(h, wh.File, int64(begin.Size)); err != nil {
+				_ = fs.writeResp(s, fileRPCResp{OK: false, Error: "verify failed"})
+				return
+			}
+			if hex.EncodeToString(h.Sum(nil)) != begin.SHA256 {
+				_ = fs.writeResp(s, fileRPCResp{OK: false, Error: "sha256 mismatch"})
+				return
+			}
+			if err := wh.Commit(); err != nil {
+				_ = fs.writeResp(s, fileRPCResp{OK: false, Error: "commit failed"})
+				return
+			}
+			committed = true
+			fs.logAudit(requesterID, CapFilesWrite, begin.Path, "ok")
+			_ = fs.writeResp(s, fileRPCResp{OK: true})
+			return
+		default:
+			_ = fs.writeResp(s, fileRPCResp{OK: false, Error: "unknown op"})
+			return
+		}
+	}
+}
+
+func loadOrInitTransferState(statePath string, size uint64, chunkSize uint32, shaHex string, f *os.File) transferState {
+	if b, err := os.ReadFile(statePath); err == nil {
+		var st transferState
+		if json.Unmarshal(b, &st) == nil && st.Size == size && st.ChunkSize == chunkSize && st.SHA256 == shaHex && st.Have != nil {
+			return st
+		}
+	}
+	_ = f.Truncate(0)
+	st := transferState{
+		Size:      size,
+		ChunkSize: chunkSize,
+		SHA256:    shaHex,
+		Have:      make(map[uint32]bool),
+	}
+	_ = saveTransferState(statePath, st)
+	return st
+}
+
+func saveTransferState(statePath string, st transferState) error {
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(statePath, b, 0o600)
 }
 
 func (fs *FileServer) logAudit(controllerID, capName, target, result string) {
@@ -264,4 +446,123 @@ func RemoteDownload(ctx context.Context, conn Conn, vpath, destPath string) (int
 	sum := hex.EncodeToString(h.Sum(nil))
 	_ = io.Discard
 	return offset, sum, nil
+}
+
+// RemoteUpload uploads srcPath to remotePath on conn using resumable chunked transfers.
+// If stopAfterChunks > 0, it stops early (used by tests to simulate mid-transfer disconnect).
+func RemoteUpload(ctx context.Context, conn Conn, srcPath, remotePath string, chunkSize uint32, overwrite bool, stopAfterChunks int) (int, error) {
+	if chunkSize == 0 {
+		chunkSize = Phase0ChunkSize
+	}
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	size := uint64(info.Size())
+	h := sha256.New()
+	if _, err := io.CopyBuffer(h, f, make([]byte, chunkSize)); err != nil {
+		return 0, err
+	}
+	wholeHex := hex.EncodeToString(h.Sum(nil))
+
+	s, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer s.Close()
+	if err := WriteStreamHeader(s, StreamFiles); err != nil {
+		s.Reset(1)
+		return 0, err
+	}
+
+	beginReq, _ := json.Marshal(fileRPCReq{
+		Op:        "write_begin",
+		Path:      remotePath,
+		Size:      size,
+		ChunkSize: chunkSize,
+		SHA256:    wholeHex,
+		Overwrite: overwrite,
+	})
+	if err := WriteFrame(s, beginReq, MaxControlFrameBytes); err != nil {
+		return 0, err
+	}
+	rb, err := ReadFrame(s, MaxControlFrameBytes)
+	if err != nil {
+		return 0, err
+	}
+	var beginResp fileRPCResp
+	if err := json.Unmarshal(rb, &beginResp); err != nil {
+		return 0, err
+	}
+	if !beginResp.OK {
+		return 0, errors.New(beginResp.Error)
+	}
+
+	have := make(map[uint32]bool, len(beginResp.HaveChunks))
+	for _, idx := range beginResp.HaveChunks {
+		have[idx] = true
+	}
+
+	totalChunks := uint32((size + uint64(chunkSize) - 1) / uint64(chunkSize))
+	buf := make([]byte, chunkSize)
+	sentNow := 0
+	for idx := uint32(0); idx < totalChunks; idx++ {
+		if have[idx] {
+			continue
+		}
+		off := int64(idx) * int64(chunkSize)
+		n, err := f.ReadAt(buf, off)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return sentNow, err
+		}
+		chunk := buf[:n]
+		csum := sha256.Sum256(chunk)
+		creq, _ := json.Marshal(fileRPCReq{
+			Op:     "write_chunk",
+			Index:  idx,
+			Data:   chunk,
+			SHA256: hex.EncodeToString(csum[:]),
+		})
+		if err := WriteFrame(s, creq, MaxFileFrameBytes); err != nil {
+			return sentNow, err
+		}
+		crb, err := ReadFrame(s, MaxControlFrameBytes)
+		if err != nil {
+			return sentNow, err
+		}
+		var cresp fileRPCResp
+		if err := json.Unmarshal(crb, &cresp); err != nil || !cresp.OK {
+			if err != nil {
+				return sentNow, err
+			}
+			return sentNow, errors.New(cresp.Error)
+		}
+		sentNow++
+		if stopAfterChunks > 0 && sentNow >= stopAfterChunks {
+			return sentNow, errors.New("simulated mid-transfer disconnect")
+		}
+	}
+
+	endReq, _ := json.Marshal(fileRPCReq{Op: "write_end"})
+	if err := WriteFrame(s, endReq, MaxControlFrameBytes); err != nil {
+		return sentNow, err
+	}
+	erb, err := ReadFrame(s, MaxControlFrameBytes)
+	if err != nil {
+		return sentNow, err
+	}
+	var eresp fileRPCResp
+	if err := json.Unmarshal(erb, &eresp); err != nil {
+		return sentNow, err
+	}
+	if !eresp.OK {
+		return sentNow, errors.New(eresp.Error)
+	}
+	_ = bytes.Equal(nil, nil)
+	return sentNow, nil
 }

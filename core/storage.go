@@ -15,7 +15,17 @@ const MaxListEntries = 5000
 var (
 	ErrPathDenied = errors.New("path denied")
 	ErrNotRegular = errors.New("not a regular file or directory")
+	ErrExists     = errors.New("destination already exists")
+	ErrNoSpace    = errors.New("insufficient disk space")
 )
+
+// WriteHandle represents an open .part file ready for chunked/resumable writes.
+type WriteHandle struct {
+	File      *os.File
+	StatePath string
+	Commit    func() error
+	CloseOnly func() error
+}
 
 // FileEntry describes a file or directory returned by Storage.List / Stat.
 type FileEntry struct {
@@ -31,6 +41,7 @@ type Storage interface {
 	List(vpath string, cursor, limit int) ([]FileEntry, int, error)
 	Stat(vpath string) (FileEntry, error)
 	OpenRead(vpath string) (*os.File, int64, error)
+	PrepareWrite(vpath string, size uint64, overwrite bool) (*WriteHandle, error)
 	FreeSpaceBytes(alias string) (uint64, error)
 }
 
@@ -56,7 +67,7 @@ func SplitVirtualPath(vpath string) (string, []string, error) {
 }
 
 func isHiddenPartFile(name string) bool {
-	return strings.HasSuffix(name, ".part")
+	return strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".part.state")
 }
 
 func sortedRootAliases(roots map[string]string) []string {

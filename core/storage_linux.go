@@ -3,8 +3,10 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 
 	"golang.org/x/sys/unix"
@@ -140,4 +142,89 @@ func (s *LocalStorage) FreeSpaceBytes(alias string) (uint64, error) {
 		return 0, err
 	}
 	return stat.Bavail * uint64(stat.Bsize), nil
+}
+
+// PrepareWrite opens a .part file safely inside a jailed Linux directory for chunked/resumable writes.
+func (s *LocalStorage) PrepareWrite(vpath string, size uint64, overwrite bool) (*WriteHandle, error) {
+	alias, parts, err := SplitVirtualPath(vpath)
+	if err != nil || len(parts) == 0 {
+		return nil, fmt.Errorf("%w: invalid write path", ErrPathDenied)
+	}
+	fileName := parts[len(parts)-1]
+	if isHiddenPartFile(fileName) {
+		return nil, fmt.Errorf("%w: reserved extension", ErrPathDenied)
+	}
+	rootDir, ok := s.roots[alias]
+	if !ok {
+		return nil, fmt.Errorf("%w: unknown root alias", ErrPathDenied)
+	}
+	free, err := s.FreeSpaceBytes(alias)
+	if err != nil {
+		return nil, err
+	}
+	if free < size {
+		return nil, ErrNoSpace
+	}
+
+	curFD, err := unix.Open(rootDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, seg := range parts[:len(parts)-1] {
+		nextFD, err := unix.Openat(curFD, seg, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		_ = unix.Close(curFD)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrPathDenied, err)
+		}
+		curFD = nextFD
+	}
+
+	var st unix.Stat_t
+	if err := unix.Fstatat(curFD, fileName, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+			_ = unix.Close(curFD)
+			return nil, fmt.Errorf("%w: cannot overwrite directory", ErrPathDenied)
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFREG {
+			_ = unix.Close(curFD)
+			return nil, ErrNotRegular
+		}
+		if !overwrite {
+			_ = unix.Close(curFD)
+			return nil, ErrExists
+		}
+	} else if !errors.Is(err, unix.ENOENT) {
+		_ = unix.Close(curFD)
+		return nil, err
+	}
+
+	partName := fileName + ".part"
+	partFD, err := unix.Openat(curFD, partName, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		_ = unix.Close(curFD)
+		return nil, err
+	}
+	_ = unix.Close(curFD)
+
+	parentDir := filepath.Join(append([]string{rootDir}, parts[:len(parts)-1]...)...)
+	partPath := filepath.Join(parentDir, partName)
+	finalPath := filepath.Join(parentDir, fileName)
+	statePath := partPath + ".state"
+	pf := os.NewFile(uintptr(partFD), partPath)
+
+	return &WriteHandle{
+		File:      pf,
+		StatePath: statePath,
+		CloseOnly: func() error { return pf.Close() },
+		Commit: func() error {
+			if err := pf.Close(); err != nil {
+				return err
+			}
+			if err := os.Rename(partPath, finalPath); err != nil {
+				return err
+			}
+			_ = os.Remove(statePath)
+			return nil
+		},
+	}, nil
 }
