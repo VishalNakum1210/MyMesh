@@ -56,6 +56,9 @@ func cmdUI(args []string) error {
 		html:    renderedHTML,
 	}
 	srv.loadHubConfig()
+	if _, err := os.Stat(filepath.Join(*dataDir, "manifest.json")); err == nil {
+		core.StartAgentBackground(*dataDir, srv.hubAddr)
+	}
 
 	ln, err := net.Listen("tcp", *listenAddr)
 	if err != nil {
@@ -299,6 +302,7 @@ func (u *uiServer) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u.saveHubConfig(req.Hub)
+	core.StartAgentBackground(u.dataDir, u.hubAddr)
 	uiJSON(w, http.StatusOK, map[string]string{"group_id": groupID, "words": words})
 }
 
@@ -340,6 +344,7 @@ func (u *uiServer) handleJoin(w http.ResponseWriter, r *http.Request) {
 		for range 120 {
 			if chain, err := hc.GetManifests(req.GroupID, 1, id.DeviceID, id.Alg, id.Signer); err == nil && len(chain) > 0 {
 				if _, _, err := store.AcceptChain(chain); err == nil {
+					core.StartAgentBackground(u.dataDir, u.hubAddr)
 					return
 				}
 			}

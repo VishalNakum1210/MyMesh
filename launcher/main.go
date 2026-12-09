@@ -9,7 +9,6 @@ import (
 
 	"gioui.org/app"
 
-	"mymesh/core"
 	"mymesh/gui"
 )
 
@@ -47,12 +46,7 @@ func main() {
 	// 2. If already enrolled, start meshagent silently in the background.
 	if _, err := os.Stat(filepath.Join(dataDir, "manifest.json")); err == nil {
 		if _, err := os.Stat(agentBin); err == nil {
-			docsDir := filepath.Join(home, "Documents")
-			args := []string{"run", "--listen", ":9443", "--data", dataDir, "--hub", core.DetectAdvertiseIP() + ":8443"}
-			if fi, err := os.Stat(docsDir); err == nil && fi.IsDir() {
-				args = append(args, "--roots", "docs="+docsDir)
-			}
-			_ = startDetached(agentBin, args...)
+			_ = startDetached(agentBin, "run", "--listen", ":9443", "--data", dataDir)
 		}
 	}
 

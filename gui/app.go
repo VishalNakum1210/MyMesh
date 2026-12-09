@@ -153,6 +153,9 @@ func Run(dataDir, hubAddr string) error {
 
 	a.loadHubConfig()
 	a.refreshState()
+	if a.enrolled {
+		core.StartAgentBackground(a.dataDir, a.hubAddr)
+	}
 
 	a.win = new(app.Window)
 	a.win.Option(
@@ -1085,6 +1088,7 @@ func (a *App) doCreateGroup() {
 	}
 	a.hubAddr = hub
 	a.loadHubConfig()
+	core.StartAgentBackground(a.dataDir, a.hubAddr)
 	a.wordsOnce = words
 	a.setStatus("Group created!")
 }
@@ -1121,6 +1125,7 @@ func (a *App) doJoinGroup() {
 	for range 120 {
 		if chain, err := hc.GetManifests(gid, 1, id.DeviceID, id.Alg, id.Signer); err == nil && len(chain) > 0 {
 			if _, _, err := store.AcceptChain(chain); err == nil {
+				core.StartAgentBackground(a.dataDir, a.hubAddr)
 				a.refreshState()
 				a.setStatus("Joined group!")
 				return

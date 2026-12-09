@@ -242,6 +242,11 @@ func cmdRun(args []string) error {
 			}
 			roots[kv[0]] = kv[1]
 		}
+	} else if home, err := os.UserHomeDir(); err == nil {
+		docsDir := filepath.Join(home, "Documents")
+		if fi, err := os.Stat(docsDir); err == nil && fi.IsDir() {
+			roots["docs"] = docsDir
+		}
 	}
 	st, err := core.NewLocalStorage(roots)
 	if err != nil {
@@ -298,9 +303,21 @@ func cmdRun(args []string) error {
 	fileSrv := core.NewFileServer(id.DeviceID, m, st, al)
 	shellGate := core.NewShellGate(id.DeviceID, m, *allowShell, al)
 
+	hubAddrVal := *hubAddr
+	if hubAddrVal == "" {
+		if b, err := os.ReadFile(filepath.Join(*dataDir, "ui.json")); err == nil {
+			var uc struct {
+				HubAddr string `json:"hub_addr"`
+			}
+			if json.Unmarshal(b, &uc) == nil && uc.HubAddr != "" {
+				hubAddrVal = uc.HubAddr
+			}
+		}
+	}
+
 	var hc *core.HubClient
-	if *hubAddr != "" {
-		hc = core.NewHubClient(*hubAddr, m.HubPin)
+	if hubAddrVal != "" {
+		hc = core.NewHubClient(hubAddrVal, m.HubPin)
 		_ = hc.ReportSeen(m.GroupID, hint, id)
 		go func() {
 			ticker := time.NewTicker(15 * time.Second)
