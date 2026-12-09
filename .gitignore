@@ -18,6 +18,8 @@ meshhub-linux
 *.exe
 *.exe~
 *.aar
+dist/
+*.tar.gz
 
 # Received / test transfer files
 received/
