@@ -24,6 +24,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -45,14 +46,15 @@ const (
 )
 
 type deviceItem struct {
-	ID       string
-	Name     string
-	Role     string
-	Platform string
-	Online   bool
-	AddrHint string
-	FilesBtn widget.Clickable
-	ActBtn   widget.Clickable
+	ID        string
+	Name      string
+	Role      string
+	Platform  string
+	Online    bool
+	AddrHint  string
+	SelectBtn widget.Clickable
+	FilesBtn  widget.Clickable
+	ActBtn    widget.Clickable
 }
 
 type fileRow struct {
@@ -107,8 +109,9 @@ type App struct {
 	peerConns     map[string]*cachedConn
 
 	// Sidebar & header & dashboard buttons
-	themeBtn         widget.Clickable
-	refreshBtn       widget.Clickable
+	themeBtn        widget.Clickable
+	sidebarThemeBtn widget.Clickable
+	refreshBtn      widget.Clickable
 	copyGroupBtn     widget.Clickable
 	avatarBtn        widget.Clickable
 	bannerDetailsBtn widget.Clickable
@@ -170,7 +173,7 @@ func Run(dataDir, hubAddr string, onEnrolled func()) error {
 		dataDir:    dataDir,
 		hubAddr:    hubAddr,
 		th:         material.NewTheme(),
-		pal:        LightPalette,
+		pal:        DarkPalette,
 		onEnrolled: onEnrolled,
 		peerConns:  make(map[string]*cachedConn),
 		capOpts: []permOption{
@@ -211,8 +214,8 @@ func Run(dataDir, hubAddr string, onEnrolled func()) error {
 	a.win = new(app.Window)
 	a.win.Option(
 		app.Title("MyMesh — Encrypted Device Mesh"),
-		app.Size(unit.Dp(1120), unit.Dp(740)),
-		app.MinSize(unit.Dp(860), unit.Dp(560)),
+		app.Size(unit.Dp(1180), unit.Dp(690)),
+		app.MinSize(unit.Dp(920), unit.Dp(580)),
 	)
 
 	var ops op.Ops
@@ -371,7 +374,7 @@ func (a *App) setBusy(b bool, msg string) {
 }
 
 func (a *App) handleEvents(gtx layout.Context) {
-	if a.themeBtn.Clicked(gtx) {
+	if a.themeBtn.Clicked(gtx) || a.sidebarThemeBtn.Clicked(gtx) {
 		if a.pal.Dark {
 			a.pal = LightPalette
 		} else {
@@ -524,6 +527,9 @@ func (a *App) handleEvents(gtx layout.Context) {
 	a.mu.Unlock()
 
 	for i := range devs {
+		if devs[i].SelectBtn.Clicked(gtx) {
+			a.selectedDev = i
+		}
 		if devs[i].FilesBtn.Clicked(gtx) {
 			a.selectedDev = i
 			a.currentPath = ""
@@ -566,12 +572,12 @@ func (a *App) handleEvents(gtx layout.Context) {
 
 func (a *App) layout(gtx layout.Context) layout.Dimensions {
 	applyPalette(a.th, a.pal)
-	paint.Fill(gtx.Ops, a.pal.Bg)
+	paintAuroraBackground(gtx, a.pal.Dark)
 
 	return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Min.X = gtx.Dp(216)
-			gtx.Constraints.Max.X = gtx.Dp(216)
+			gtx.Constraints.Min.X = gtx.Dp(212)
+			gtx.Constraints.Max.X = gtx.Dp(212)
 			return a.layoutSidebar(gtx)
 		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -583,7 +589,7 @@ func (a *App) layout(gtx layout.Context) layout.Dimensions {
 					return animatedPulseBar(gtx, a.pal, busy)
 				}),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(18), Bottom: unit.Dp(20), Left: unit.Dp(24), Right: unit.Dp(24)}.Layout(gtx, a.layoutMain)
+					return layout.Inset{Top: unit.Dp(16), Bottom: unit.Dp(16), Left: unit.Dp(24), Right: unit.Dp(24)}.Layout(gtx, a.layoutMain)
 				}),
 			)
 		}),
@@ -591,104 +597,154 @@ func (a *App) layout(gtx layout.Context) layout.Dimensions {
 }
 
 func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
-	return fillBox(gtx, a.pal.Sidebar, a.pal.Sidebar, 0, func(gtx layout.Context) layout.Dimensions {
-		return layout.Inset{Top: unit.Dp(20), Bottom: unit.Dp(16), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			primaryNav := []struct {
-				icon  string
-				label string
-			}{
-				{"home", "Home"},
-				{"files", "Files"},
-				{"actions", "Actions"},
-				{"terminal", "Terminal"},
-				{"shield", "Permissions"},
-				{"audit", "Audit Log"},
-			}
-			secondaryNav := []struct {
-				icon  string
-				label string
-				idx   int
-			}{
-				{"settings", "Settings", 6},
-				{"info", "About", 7},
-			}
+	return layout.Stack{}.Layout(gtx,
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			sz := gtx.Constraints.Min
+			paint.FillShape(gtx.Ops, a.pal.Sidebar, clip.Rect{Max: sz}.Op())
+			// Crisp 1px vertical separator on right edge of sidebar
+			paint.FillShape(gtx.Ops, color.NRGBA{R: 0x22, G: 0x30, B: 0x3A, A: 0xA0}, clip.Rect{
+				Min: image.Pt(max(0, sz.X-1), 0),
+				Max: sz,
+			}.Op())
+			return layout.Dimensions{Size: sz}
+		}),
+		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: unit.Dp(20), Bottom: unit.Dp(14), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				primaryNav := []struct {
+					icon  string
+					label string
+				}{
+					{"home", "Home"},
+					{"files", "Files"},
+					{"actions", "Actions"},
+					{"terminal", "Terminal"},
+					{"shield", "Permissions"},
+					{"audit", "Audit Log"},
+				}
+				secondaryNav := []struct {
+					icon  string
+					label string
+					idx   int
+				}{
+					{"settings", "Settings", 6},
+					{"info", "About", 7},
+				}
 
-			children := []layout.FlexChild{
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Left: unit.Dp(6), Bottom: unit.Dp(22)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return drawMeshLogo(gtx, a.pal.Primary, unit.Dp(24))
-							}),
-							layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								t := material.H6(a.th, "MyMesh")
-								t.Color = a.pal.SidebarText
-								t.TextSize = unit.Sp(17)
-								return t.Layout(gtx)
-							}),
-						)
-					})
-				}),
-			}
-			for i, item := range primaryNav {
-				idx := i
-				it := item
-				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return sidebarNavButton(gtx, a.th, a.pal, &a.navBtns[idx], it.icon, it.label, a.enrolled && a.activeTab == navTab(idx))
-				}))
-			}
-			children = append(children,
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return layout.Dimensions{Size: gtx.Constraints.Min}
-				}),
-			)
-			for _, item := range secondaryNav {
-				it := item
-				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return sidebarNavButton(gtx, a.th, a.pal, &a.navBtns[it.idx], it.icon, it.label, a.enrolled && a.activeTab == navTab(it.idx))
-				}))
-			}
-			children = append(children,
-				layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					title := "Mesh Secure"
-					sub := "End-to-End Encrypted"
-					if !a.enrolled {
-						title = "Setup Required"
-						sub = "Create or join a group"
-					}
-					return fillBox(gtx, a.pal.SidebarCard, a.pal.SidebarBorder, unit.Dp(11), func(gtx layout.Context) layout.Dimensions {
-						return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(12), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				children := []layout.FlexChild{
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Inset{Bottom: unit.Dp(24)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return drawNavIcon(gtx, "shield", a.pal.Primary, unit.Dp(18))
+									return drawMeshLogo(gtx, a.pal.Primary, unit.Dp(52))
 								}),
-								layout.Rigid(layout.Spacer{Width: unit.Dp(9)}.Layout),
+								layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											l := material.Body2(a.th, title)
-											l.Color = a.pal.SidebarText
-											l.TextSize = unit.Sp(12)
-											return l.Layout(gtx)
-										}),
-										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											l := material.Caption(a.th, sub)
-											l.Color = a.pal.SidebarMuted
-											l.TextSize = unit.Sp(10)
-											return l.Layout(gtx)
-										}),
-									)
+									t := material.H6(a.th, "MyMesh")
+									t.Color = a.pal.SidebarText
+									t.TextSize = unit.Sp(19)
+									return t.Layout(gtx)
+								}),
+								layout.Rigid(layout.Spacer{Height: unit.Dp(3)}.Layout),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									t := material.Caption(a.th, "Your Devices. Your Control.")
+									t.Color = a.pal.SidebarMuted
+									t.TextSize = unit.Sp(10.5)
+									return t.Layout(gtx)
 								}),
 							)
 						})
-					})
-				}),
-			)
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
-		})
-	})
+					}),
+				}
+				for i, item := range primaryNav {
+					idx := i
+					it := item
+					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return sidebarNavButton(gtx, a.th, a.pal, &a.navBtns[idx], it.icon, it.label, a.enrolled && a.activeTab == navTab(idx))
+					}))
+				}
+				children = append(children,
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						return layout.Dimensions{Size: gtx.Constraints.Min}
+					}),
+				)
+				for _, item := range secondaryNav {
+					it := item
+					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return sidebarNavButton(gtx, a.th, a.pal, &a.navBtns[it.idx], it.icon, it.label, a.enrolled && a.activeTab == navTab(it.idx))
+					}))
+				}
+				children = append(children,
+					layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						title := "Mesh Secure"
+						sub := "End-to-End Encrypted"
+						if !a.enrolled {
+							title = "Setup Required"
+							sub = "Create or join a group"
+						}
+						return fillBox(gtx, a.pal.SidebarCard, a.pal.SidebarBorder, unit.Dp(11), func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(11), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return drawNavIcon(gtx, "shield", a.pal.Primary, unit.Dp(18))
+									}),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(9)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												l := material.Body2(a.th, title)
+												l.Color = a.pal.SidebarText
+												l.TextSize = unit.Sp(12)
+												return l.Layout(gtx)
+											}),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												l := material.Caption(a.th, sub)
+												l.Color = a.pal.SidebarMuted
+												l.TextSize = unit.Sp(10)
+												return l.Layout(gtx)
+											}),
+										)
+									}),
+								)
+							})
+						})
+					}),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return a.sidebarThemeBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.X = gtx.Constraints.Max.X
+							return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(2), Left: unit.Dp(6), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								lbl := "Light Mode"
+								if !a.pal.Dark {
+									lbl = "Dark Mode"
+								}
+								return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												return drawNavIcon(gtx, "sun", color.NRGBA{R: 0xFB, G: 0xBF, B: 0x24, A: 0xFF}, unit.Dp(15))
+											}),
+											layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												l := material.Caption(a.th, lbl)
+												l.Color = a.pal.SidebarMuted
+												l.TextSize = unit.Sp(11.5)
+												return l.Layout(gtx)
+											}),
+										)
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return togglePill(gtx, !a.pal.Dark, a.pal.PrimaryDark, color.NRGBA{R: 0x22, G: 0x2D, B: 0x35, A: 0xFF}, color.NRGBA{R: 0x3A, G: 0x48, B: 0x52, A: 0xFF}, "", color.NRGBA{})
+									}),
+								)
+							})
+						})
+					}),
+				)
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+			})
+		}),
+	)
 }
 
 func (a *App) layoutTopBar(gtx layout.Context) layout.Dimensions {
@@ -707,7 +763,7 @@ func (a *App) layoutTopBar(gtx layout.Context) layout.Dimensions {
 		}
 	}
 
-	initials := "MM"
+	initials := "VN"
 	if m != nil && id != nil {
 		for _, d := range m.Devices {
 			if d.ID == id.DeviceID && len(d.Name) > 0 {
@@ -731,14 +787,14 @@ func (a *App) layoutTopBar(gtx layout.Context) layout.Dimensions {
 		hubDot = a.pal.WarnFg
 	}
 
-	return layout.Inset{Bottom: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	return layout.Inset{Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						h := material.H5(a.th, "MyMesh")
 						h.Color = a.pal.Text
-						h.TextSize = unit.Sp(22)
+						h.TextSize = unit.Sp(23)
 						return h.Layout(gtx)
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
@@ -747,19 +803,14 @@ func (a *App) layoutTopBar(gtx layout.Context) layout.Dimensions {
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								l := material.Caption(a.th, "Group: "+groupShort)
 								l.Color = a.pal.Muted
-								l.TextSize = unit.Sp(12)
+								l.TextSize = unit.Sp(12.5)
 								return l.Layout(gtx)
 							}),
-							layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								return a.copyGroupBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return fillBox(gtx, a.pal.Surface2, a.pal.Border, unit.Dp(5), func(gtx layout.Context) layout.Dimensions {
-										return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-											l := material.Caption(a.th, "Copy")
-											l.Color = a.pal.Muted
-											l.TextSize = unit.Sp(10)
-											return l.Layout(gtx)
-										})
+									return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return drawNavIcon(gtx, "copy", a.pal.Muted, unit.Dp(14))
 									})
 								})
 							}),
@@ -770,21 +821,72 @@ func (a *App) layoutTopBar(gtx layout.Context) layout.Dimensions {
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return dotPillBadge(gtx, a.th, hubText, a.pal.Surface2, a.pal.Border, hubDot, a.pal.Text)
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								sz := gtx.Dp(8)
+								rr := clip.UniformRRect(image.Rectangle{Max: image.Pt(sz, sz)}, sz/2)
+								paint.FillShape(gtx.Ops, hubDot, rr.Op(gtx.Ops))
+								return layout.Dimensions{Size: image.Pt(sz, sz)}
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(7)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								l := material.Body2(a.th, hubText)
+								l.Color = a.pal.Text
+								l.TextSize = unit.Sp(12.5)
+								return l.Layout(gtx)
+							}),
+						)
 					}),
-					layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return fillBox(gtx, a.pal.Surface2, a.pal.Border, unit.Dp(99), func(gtx layout.Context) layout.Dimensions {
-							return a.themeBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								sz := gtx.Dp(32)
-								gtx.Constraints.Min = image.Pt(sz, sz)
-								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return drawNavIcon(gtx, "moon", a.pal.Text, unit.Dp(15))
+						w := gtx.Dp(1)
+						h := gtx.Dp(18)
+						paint.FillShape(gtx.Ops, a.pal.Border, clip.Rect{Max: image.Pt(w, h)}.Op())
+						return layout.Dimensions{Size: image.Pt(w, h)}
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						l := material.Caption(a.th, "v1.8.3")
+						l.Color = a.pal.Muted
+						l.TextSize = unit.Sp(12)
+						return l.Layout(gtx)
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return a.themeBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return fillBox(gtx, a.pal.Surface2, a.pal.Border, unit.Dp(99), func(gtx layout.Context) layout.Dimensions {
+								return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(7), Right: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									if a.pal.Dark {
+										return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												return drawNavIcon(gtx, "moon", a.pal.Text, unit.Dp(14))
+											}),
+											layout.Rigid(layout.Spacer{Width: unit.Dp(7)}.Layout),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												sz := gtx.Dp(16)
+												rr := clip.UniformRRect(image.Rectangle{Max: image.Pt(sz, sz)}, sz/2)
+												paint.FillShape(gtx.Ops, a.pal.Text, rr.Op(gtx.Ops))
+												return layout.Dimensions{Size: image.Pt(sz, sz)}
+											}),
+										)
+									}
+									return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+											sz := gtx.Dp(16)
+											rr := clip.UniformRRect(image.Rectangle{Max: image.Pt(sz, sz)}, sz/2)
+											paint.FillShape(gtx.Ops, a.pal.PrimaryDark, rr.Op(gtx.Ops))
+											return layout.Dimensions{Size: image.Pt(sz, sz)}
+										}),
+										layout.Rigid(layout.Spacer{Width: unit.Dp(7)}.Layout),
+										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+											return drawNavIcon(gtx, "sun", color.NRGBA{R: 0xF5, G: 0x9E, B: 0x0B, A: 0xFF}, unit.Dp(14))
+										}),
+									)
 								})
 							})
 						})
 					}),
-					layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						return fillBox(gtx, a.pal.PrimaryBg, a.pal.PrimaryBorder, unit.Dp(99), func(gtx layout.Context) layout.Dimensions {
 							return a.avatarBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -792,7 +894,7 @@ func (a *App) layoutTopBar(gtx layout.Context) layout.Dimensions {
 								gtx.Constraints.Min = image.Pt(sz, sz)
 								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 									l := material.Caption(a.th, initials)
-									l.Color = a.pal.PrimaryDark
+									l.Color = a.pal.Text
 									l.TextSize = unit.Sp(12)
 									return l.Layout(gtx)
 								})
@@ -962,6 +1064,7 @@ func (a *App) layoutDevicesTab() []func(layout.Context) layout.Dimensions {
 	devs := a.devices
 	hubOK := a.hubOnline
 	recent := append([]core.AuditEntry(nil), a.recentAudit...)
+	sel := a.selectedDev
 	a.mu.Unlock()
 
 	onlineCount := 0
@@ -974,23 +1077,20 @@ func (a *App) layoutDevicesTab() []func(layout.Context) layout.Dimensions {
 	out := []func(layout.Context) layout.Dimensions{
 		// 1. Security Status Banner
 		func(gtx layout.Context) layout.Dimensions {
-			bg := a.pal.PrimaryBg
-			border := a.pal.PrimaryBorder
-			iconCol := a.pal.PrimaryDark
+			warn := !hubOK && len(devs) > 0
+			iconCol := a.pal.Primary
 			title := "All systems are secure"
 			sub := "Your devices are connected and ready to use."
-			if !hubOK && len(devs) > 0 {
-				bg = a.pal.WarnBg
-				border = a.pal.WarnFg
+			if warn {
 				iconCol = a.pal.WarnFg
 				title = "Hub connection offline"
 				sub = fmt.Sprintf("%d devices enrolled · Waiting for Hub (%s)", len(devs), a.hubAddr)
-			} else if len(devs) > 0 {
+			} else if len(devs) > 0 && onlineCount < len(devs) {
 				sub = fmt.Sprintf("Your devices are connected and ready to use (%d/%d online).", onlineCount, len(devs))
 			}
-			return layout.Inset{Bottom: unit.Dp(18)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return fillBox(gtx, bg, border, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(13), Bottom: unit.Dp(13), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Bottom: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return paintBannerGlass(gtx, a.pal, warn, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(12), Left: unit.Dp(18), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
@@ -1010,7 +1110,7 @@ func (a *App) layoutDevicesTab() []func(layout.Context) layout.Dimensions {
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 												l := material.Caption(a.th, sub)
 												l.Color = a.pal.Muted
-												l.TextSize = unit.Sp(12)
+												l.TextSize = unit.Sp(11.5)
 												return l.Layout(gtx)
 											}),
 										)
@@ -1019,7 +1119,25 @@ func (a *App) layoutDevicesTab() []func(layout.Context) layout.Dimensions {
 							}),
 							layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return outlineBtn(gtx, a.th, a.pal, &a.bannerDetailsBtn, "View Details  ->")
+								bg := color.NRGBA{R: 0x16, G: 0x33, B: 0x2B, A: 0xE5}
+								br := color.NRGBA{R: 0x2E, G: 0x5B, B: 0x4C, A: 0xFF}
+								if !a.pal.Dark {
+									bg = a.pal.Surface
+									br = a.pal.Border
+								}
+								if a.bannerDetailsBtn.Hovered() {
+									bg = color.NRGBA{R: 0x1F, G: 0x47, B: 0x3C, A: 0xFF}
+								}
+								return fillBox(gtx, bg, br, unit.Dp(99), func(gtx layout.Context) layout.Dimensions {
+									return a.bannerDetailsBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											l := material.Body2(a.th, "View Details  ->")
+											l.Color = a.pal.Text
+											l.TextSize = unit.Sp(12)
+											return l.Layout(gtx)
+										})
+									})
+								})
 							}),
 						)
 					})
@@ -1028,13 +1146,21 @@ func (a *App) layoutDevicesTab() []func(layout.Context) layout.Dimensions {
 		},
 		// 2. My Devices Section Header
 		func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						h := material.Subtitle1(a.th, "My Devices")
-						h.Color = a.pal.Text
-						h.TextSize = unit.Sp(16)
-						return h.Layout(gtx)
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return drawNavIcon(gtx, "monitor", a.pal.Text, unit.Dp(18))
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(9)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								h := material.Subtitle1(a.th, "My Devices")
+								h.Color = a.pal.Text
+								h.TextSize = unit.Sp(15.5)
+								return h.Layout(gtx)
+							}),
+						)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						return outlineBtn(gtx, a.th, a.pal, &a.refreshBtn, "Refresh")
@@ -1055,24 +1181,24 @@ func (a *App) layoutDevicesTab() []func(layout.Context) layout.Dimensions {
 			var cols []layout.FlexChild
 			for idx := rowStart; idx < rowEnd; idx++ {
 				if idx > rowStart {
-					cols = append(cols, layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout))
+					cols = append(cols, layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout))
 				}
 				devIdx := idx
 				cols = append(cols, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 					d := &a.devices[devIdx]
-					return a.layoutDeviceCard(gtx, d)
+					return a.layoutDeviceCard(gtx, d, devIdx == sel)
 				}))
 			}
 			for pad := rowEnd - rowStart; pad < 3; pad++ {
 				cols = append(cols,
-					layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 						return layout.Dimensions{}
 					}),
 				)
 			}
-			return layout.Inset{Bottom: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, cols...)
+			return layout.Inset{Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, cols...)
 			})
 		})
 	}
@@ -1080,11 +1206,11 @@ func (a *App) layoutDevicesTab() []func(layout.Context) layout.Dimensions {
 	// 4. Bottom Two-Column Row: Recent Activity + Quick Actions
 	out = append(out, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-			layout.Flexed(11, func(gtx layout.Context) layout.Dimensions {
+			layout.Flexed(9, func(gtx layout.Context) layout.Dimensions {
 				return a.layoutRecentActivityCard(gtx, recent)
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
-			layout.Flexed(9, func(gtx layout.Context) layout.Dimensions {
+			layout.Flexed(11, func(gtx layout.Context) layout.Dimensions {
 				return a.layoutQuickActionsCard(gtx)
 			}),
 		)
@@ -1092,93 +1218,130 @@ func (a *App) layoutDevicesTab() []func(layout.Context) layout.Dimensions {
 	return out
 }
 
-func (a *App) layoutDeviceCard(gtx layout.Context, d *deviceItem) layout.Dimensions {
+func (a *App) layoutDeviceCard(gtx layout.Context, d *deviceItem, highlighted bool) layout.Dimensions {
 	statusTxt := "Offline"
 	badgeBg := a.pal.Surface2
 	badgeBorder := a.pal.Border
 	dotCol := a.pal.Offline
-	fg := a.pal.Offline
-	if d.Online {
+	fg := a.pal.Text
+	if !d.Online {
+		fg = a.pal.Muted
+	} else {
 		statusTxt = "Online"
 		badgeBg = a.pal.PrimaryBg
 		badgeBorder = a.pal.PrimaryBorder
 		dotCol = a.pal.Primary
-		fg = a.pal.PrimaryDark
+		fg = a.pal.Text
+		if !a.pal.Dark {
+			fg = a.pal.PrimaryDark
+		}
 	}
 	sub := formatPlatformName(d.Platform) + "  •  " + formatRoleName(d.Role)
 
-	return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Alignment: layout.Start, Spacing: layout.SpaceBetween}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return drawOSBadge(gtx, a.pal, d.Platform)
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return dotPillBadge(gtx, a.th, statusTxt, badgeBg, badgeBorder, dotCol, fg)
-						}),
-					)
-				}),
-				layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					l := material.Subtitle1(a.th, d.Name)
-					l.Color = a.pal.Text
-					l.TextSize = unit.Sp(15)
-					return l.Layout(gtx)
-				}),
-				layout.Rigid(layout.Spacer{Height: unit.Dp(3)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					l := material.Caption(a.th, sub)
-					l.Color = a.pal.Muted
-					l.TextSize = unit.Sp(12)
-					return l.Layout(gtx)
-				}),
-				layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					bg := a.pal.Surface
-					if d.FilesBtn.Hovered() {
-						bg = a.pal.Surface2
-					}
-					return fillBox(gtx, bg, a.pal.Border, unit.Dp(9), func(gtx layout.Context) layout.Dimensions {
-						return d.FilesBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							gtx.Constraints.Min.X = gtx.Constraints.Max.X
-							return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+	innerPad := unit.Dp(16)
+	if highlighted {
+		innerPad = unit.Dp(14)
+	}
+	return paintGlassCard(gtx, a.pal, unit.Dp(14), highlighted, func(gtx layout.Context) layout.Dimensions {
+		return d.SelectBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.UniformInset(innerPad).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Start, Spacing: layout.SpaceBetween}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return drawDeviceHardware(gtx, d.Platform)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										l := material.Body2(a.th, "Open")
-										l.Color = a.pal.Text
-										l.TextSize = unit.Sp(12.5)
-										return l.Layout(gtx)
+										return dotPillBadge(gtx, a.th, statusTxt, badgeBg, badgeBorder, dotCol, fg)
 									}),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										l := material.Body2(a.th, "->")
-										l.Color = a.pal.Text
-										l.TextSize = unit.Sp(12.5)
-										return l.Layout(gtx)
+										return d.ActBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+												return drawNavIcon(gtx, "dots", a.pal.Muted, unit.Dp(14))
+											})
+										})
 									}),
 								)
-							})
-						})
-					})
-				}),
-			)
+							}),
+						)
+					}),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						l := material.Subtitle1(a.th, d.Name)
+						l.Color = a.pal.Text
+						l.TextSize = unit.Sp(15.5)
+						return l.Layout(gtx)
+					}),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return drawSmallOSGlyph(gtx, d.Platform)
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(7)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								l := material.Caption(a.th, sub)
+								l.Color = a.pal.Muted
+								l.TextSize = unit.Sp(12)
+								return l.Layout(gtx)
+							}),
+						)
+					}),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceStart}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								bg := a.pal.Surface2
+								br := a.pal.Border
+								if highlighted && a.pal.Dark {
+									bg = color.NRGBA{R: 0x13, G: 0x26, B: 0x21, A: 0xEB}
+									br = color.NRGBA{R: 0x28, G: 0x56, B: 0x46, A: 0xFF}
+								}
+								if d.FilesBtn.Hovered() {
+									bg = a.pal.PrimaryBg
+								}
+								return fillBox(gtx, bg, br, unit.Dp(99), func(gtx layout.Context) layout.Dimensions {
+									return d.FilesBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(16), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											l := material.Body2(a.th, "Open   ->")
+											l.Color = a.pal.Text
+											l.TextSize = unit.Sp(12.5)
+											return l.Layout(gtx)
+										})
+									})
+								})
+							}),
+						)
+					}),
+				)
+			})
 		})
 	})
 }
 
 func (a *App) layoutRecentActivityCard(gtx layout.Context, recent []core.AuditEntry) layout.Dimensions {
-	return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+	return paintGlassCard(gtx, a.pal, unit.Dp(14), false, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			rows := []layout.FlexChild{
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								l := material.Subtitle1(a.th, "Recent Activity")
-								l.Color = a.pal.Text
-								l.TextSize = unit.Sp(15)
-								return l.Layout(gtx)
+								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return drawNavIcon(gtx, "clock", a.pal.Text, unit.Dp(17))
+									}),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(9)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										l := material.Subtitle1(a.th, "Recent Activity")
+										l.Color = a.pal.Text
+										l.TextSize = unit.Sp(15)
+										return l.Layout(gtx)
+									}),
+								)
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								return a.seeAllAuditBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -1195,7 +1358,7 @@ func (a *App) layoutRecentActivityCard(gtx layout.Context, recent []core.AuditEn
 
 			if len(recent) == 0 {
 				rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: unit.Dp(14), Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						l := material.Body2(a.th, "No recent activity yet. Browse files or run an action.")
 						l.Color = a.pal.Muted
 						l.TextSize = unit.Sp(12.5)
@@ -1224,7 +1387,7 @@ func (a *App) layoutActivityRow(gtx layout.Context, e core.AuditEntry, divider b
 	case strings.Contains(e.Capability, "write"), strings.Contains(e.Capability, "upload"):
 		iconKind = "upload"
 		iconBg = a.pal.PrimaryBg
-		iconFg = a.pal.PrimaryDark
+		iconFg = a.pal.Primary
 	case strings.Contains(e.Capability, "read"), strings.Contains(e.Capability, "list"):
 		iconKind = "download"
 		iconBg = a.pal.SecondaryBg
@@ -1235,12 +1398,12 @@ func (a *App) layoutActivityRow(gtx layout.Context, e core.AuditEntry, divider b
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return fillBox(gtx, iconBg, iconBg, unit.Dp(7), func(gtx layout.Context) layout.Dimensions {
+								return fillBox(gtx, iconBg, iconBg, unit.Dp(99), func(gtx layout.Context) layout.Dimensions {
 									sz := gtx.Dp(26)
 									gtx.Constraints.Min = image.Pt(sz, sz)
 									return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -1248,7 +1411,7 @@ func (a *App) layoutActivityRow(gtx layout.Context, e core.AuditEntry, divider b
 									})
 								})
 							}),
-							layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(11)}.Layout),
 							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 								l := material.Body2(a.th, desc)
 								l.Color = a.pal.Text
@@ -1281,37 +1444,57 @@ func (a *App) layoutActivityRow(gtx layout.Context, e core.AuditEntry, divider b
 }
 
 func (a *App) layoutQuickActionsCard(gtx layout.Context) layout.Dimensions {
-	return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+	return paintGlassCard(gtx, a.pal, unit.Dp(14), false, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						l := material.Subtitle1(a.th, "Quick Actions")
-						l.Color = a.pal.Text
-						l.TextSize = unit.Sp(15)
-						return l.Layout(gtx)
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return drawNavIcon(gtx, "actions", color.NRGBA{R: 0xFB, G: 0xBF, B: 0x24, A: 0xFF}, unit.Dp(17))
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								l := material.Subtitle1(a.th, "Quick Actions")
+								l.Color = a.pal.Text
+								l.TextSize = unit.Sp(15)
+								return l.Layout(gtx)
+							}),
+						)
 					})
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return a.layoutQuickTile(gtx, &a.qaFilesBtn, "files", a.pal.SecondaryBg, a.pal.Secondary, "Browse Files")
+							return a.layoutQuickTile(gtx, &a.qaFilesBtn, "files_tile",
+								color.NRGBA{R: 0x16, G: 0x2C, B: 0x47, A: 0xEB},
+								color.NRGBA{R: 0x0E, G: 0x1A, B: 0x2B, A: 0xEB},
+								color.NRGBA{R: 0x27, G: 0x4C, B: 0x7A, A: 0xFF},
+								"files_filled", color.NRGBA{R: 0x3B, G: 0x82, B: 0xF6, A: 0xFF}, "Browse\nFiles")
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return a.layoutQuickTile(gtx, &a.qaTermBtn, "terminal", a.pal.PurpleBg, a.pal.Purple, "Open Terminal")
-						}),
-					)
-				}),
-				layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return a.layoutQuickTile(gtx, &a.qaPermBtn, "shield", a.pal.PrimaryBg, a.pal.PrimaryDark, "Manage Permissions")
+							return a.layoutQuickTile(gtx, &a.qaTermBtn, "term_tile",
+								color.NRGBA{R: 0x22, G: 0x1A, B: 0x42, A: 0xEB},
+								color.NRGBA{R: 0x14, G: 0x10, B: 0x28, A: 0xEB},
+								color.NRGBA{R: 0x3D, G: 0x2D, B: 0x73, A: 0xFF},
+								"terminal_box", color.NRGBA{R: 0x8B, G: 0x5C, B: 0xF6, A: 0xFF}, "Open\nTerminal")
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return a.layoutQuickTile(gtx, &a.qaActBtn, "play", a.pal.WarnBg, a.pal.WarnFg, "Run Action")
+							return a.layoutQuickTile(gtx, &a.qaPermBtn, "perm_tile",
+								color.NRGBA{R: 0x10, G: 0x34, B: 0x27, A: 0xEB},
+								color.NRGBA{R: 0x0B, G: 0x1F, B: 0x18, A: 0xEB},
+								color.NRGBA{R: 0x1E, G: 0x5A, B: 0x45, A: 0xFF},
+								"shield", color.NRGBA{R: 0x10, G: 0xB9, B: 0x81, A: 0xFF}, "Manage\nPermissions")
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return a.layoutQuickTile(gtx, &a.qaActBtn, "act_tile",
+								color.NRGBA{R: 0x31, G: 0x24, B: 0x13, A: 0xEB},
+								color.NRGBA{R: 0x1E, G: 0x16, B: 0x0C, A: 0xEB},
+								color.NRGBA{R: 0x56, G: 0x3E, B: 0x1E, A: 0xFF},
+								"play", color.NRGBA{R: 0xF5, G: 0x9E, B: 0x0B, A: 0xFF}, "Run\nAction")
 						}),
 					)
 				}),
@@ -1320,31 +1503,27 @@ func (a *App) layoutQuickActionsCard(gtx layout.Context) layout.Dimensions {
 	})
 }
 
-func (a *App) layoutQuickTile(gtx layout.Context, btn *widget.Clickable, iconKind string, iconBg, iconFg color.NRGBA, label string) layout.Dimensions {
-	bg := a.pal.Bg
-	if btn.Hovered() {
-		bg = a.pal.Surface2
+func (a *App) layoutQuickTile(gtx layout.Context, btn *widget.Clickable, keyName string, topC, botC, borderC color.NRGBA, iconKind string, iconFg color.NRGBA, label string) layout.Dimensions {
+	if !a.pal.Dark {
+		topC = a.pal.Surface2
+		botC = a.pal.Surface
+		borderC = a.pal.Border
 	}
-	return fillBox(gtx, bg, a.pal.Border, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
+	return paintTileGlass(gtx, keyName, topC, botC, borderC, btn.Hovered(), func(gtx layout.Context) layout.Dimensions {
 		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			return layout.Inset{Top: unit.Dp(11), Bottom: unit.Dp(11), Left: unit.Dp(12), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			return layout.Inset{Top: unit.Dp(16), Bottom: unit.Dp(14), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return fillBox(gtx, iconBg, iconBg, unit.Dp(7), func(gtx layout.Context) layout.Dimensions {
-							sz := gtx.Dp(26)
-							gtx.Constraints.Min = image.Pt(sz, sz)
-							return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return drawNavIcon(gtx, iconKind, iconFg, unit.Dp(13))
-							})
-						})
+						return drawNavIcon(gtx, iconKind, iconFg, unit.Dp(26))
 					}),
-					layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
-					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						l := material.Body2(a.th, label)
 						l.Color = a.pal.Text
-						l.TextSize = unit.Sp(12.5)
-						l.MaxLines = 1
+						l.TextSize = unit.Sp(12)
+						l.Alignment = text.Middle
+						l.MaxLines = 2
 						return l.Layout(gtx)
 					}),
 				)
@@ -1479,7 +1658,7 @@ func (a *App) layoutAboutTab() []func(layout.Context) layout.Dimensions {
 func formatPlatformName(p string) string {
 	switch strings.ToLower(p) {
 	case "windows":
-		return "Windows"
+		return "Windows 11"
 	case "linux":
 		return "Linux"
 	case "android":
