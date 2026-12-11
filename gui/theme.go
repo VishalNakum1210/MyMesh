@@ -114,19 +114,36 @@ func applyPalette(th *material.Theme, p Palette) {
 func fillBox(gtx layout.Context, bg, border color.NRGBA, radius unit.Dp, w layout.Widget) layout.Dimensions {
 	return layout.Background{}.Layout(gtx,
 		func(gtx layout.Context) layout.Dimensions {
-			r := gtx.Dp(radius)
-			rr := clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, r)
-			paint.FillShape(gtx.Ops, border, rr.Op(gtx.Ops))
-			inner := image.Rectangle{
-				Min: image.Pt(1, 1),
-				Max: image.Pt(max(1, gtx.Constraints.Min.X-1), max(1, gtx.Constraints.Min.Y-1)),
+			sz := gtx.Constraints.Min
+			if sz.X <= 0 || sz.Y <= 0 {
+				return layout.Dimensions{Size: sz}
 			}
-			irr := clip.UniformRRect(inner, max(0, r-1))
-			paint.FillShape(gtx.Ops, bg, irr.Op(gtx.Ops))
-			return layout.Dimensions{Size: gtx.Constraints.Min}
+			r := min(gtx.Dp(radius), min(sz.X, sz.Y)/2)
+			rect := image.Rectangle{Max: sz}
+			rr := clip.UniformRRect(rect, r)
+			if bg.A > 0 {
+				paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
+			}
+			if border.A > 0 && border != bg {
+				paint.FillShape(gtx.Ops, border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: 1.15}.Op())
+			}
+			return layout.Dimensions{Size: sz}
 		},
 		w,
 	)
+}
+
+func pillButton(gtx layout.Context, bg, border color.NRGBA, radius unit.Dp, btn *widget.Clickable, w layout.Widget) layout.Dimensions {
+	return fillBox(gtx, bg, border, radius, func(gtx layout.Context) layout.Dimensions {
+		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			sz := gtx.Constraints.Min
+			dims := w(gtx)
+			if sz.X > dims.Size.X {
+				dims.Size.X = sz.X
+			}
+			return dims
+		})
+	})
 }
 
 func pillBadge(gtx layout.Context, th *material.Theme, text string, bg, fg color.NRGBA) layout.Dimensions {
@@ -195,18 +212,42 @@ func actionBtn(gtx layout.Context, th *material.Theme, btn *widget.Clickable, te
 }
 
 func outlineBtn(gtx layout.Context, th *material.Theme, p Palette, btn *widget.Clickable, text string) layout.Dimensions {
+	return outlineIconBtn(gtx, th, p, btn, "", text, "")
+}
+
+func outlineIconBtn(gtx layout.Context, th *material.Theme, p Palette, btn *widget.Clickable, leftIcon, text, rightIcon string) layout.Dimensions {
 	bg := p.Surface2
 	if btn.Hovered() {
 		bg = p.PrimaryBg
 	}
-	return fillBox(gtx, bg, p.Border, unit.Dp(9), func(gtx layout.Context) layout.Dimensions {
-		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				l := material.Body2(th, text)
-				l.Color = p.Text
-				l.TextSize = unit.Sp(12.5)
-				return l.Layout(gtx)
-			})
+	return pillButton(gtx, bg, p.Border, unit.Dp(9), btn, func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			var parts []layout.FlexChild
+			if leftIcon != "" {
+				parts = append(parts,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return drawNavIcon(gtx, leftIcon, p.Text, unit.Dp(13))
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+				)
+			}
+			if text != "" {
+				parts = append(parts, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					l := material.Body2(th, text)
+					l.Color = p.Text
+					l.TextSize = unit.Sp(12.5)
+					return l.Layout(gtx)
+				}))
+			}
+			if rightIcon != "" {
+				if text != "" {
+					parts = append(parts, layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout))
+				}
+				parts = append(parts, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return drawNavIcon(gtx, rightIcon, p.Text, unit.Dp(13))
+				}))
+			}
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx, parts...)
 		})
 	})
 }
@@ -590,6 +631,58 @@ func drawNavIcon(gtx layout.Context, kind string, col color.NRGBA, size unit.Dp)
 			}, r)
 			paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
 		}
+	case "arrow_right":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.16, s*0.50))
+		p.LineTo(f32.Pt(s*0.80, s*0.50))
+		p.MoveTo(f32.Pt(s*0.56, s*0.24))
+		p.LineTo(f32.Pt(s*0.82, s*0.50))
+		p.LineTo(f32.Pt(s*0.56, s*0.76))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
+	case "arrow_left":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.84, s*0.50))
+		p.LineTo(f32.Pt(s*0.20, s*0.50))
+		p.MoveTo(f32.Pt(s*0.44, s*0.24))
+		p.LineTo(f32.Pt(s*0.18, s*0.50))
+		p.LineTo(f32.Pt(s*0.44, s*0.76))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
+	case "refresh":
+		// Crisp double-arc refresh loop with directional arrowheads
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		cx, cy, r := s*0.50, s*0.50, s*0.32
+		// Top arc: 205 deg -> 25 deg
+		for deg := 205.0; deg <= 345.0; deg += 15.0 {
+			rad := deg * math.Pi / 180.0
+			pt := f32.Pt(cx+r*float32(math.Cos(rad)), cy+r*float32(math.Sin(rad)))
+			if deg == 205.0 {
+				p.MoveTo(pt)
+			} else {
+				p.LineTo(pt)
+			}
+		}
+		// Bottom arc: 25 deg -> 165 deg
+		for deg := 25.0; deg <= 165.0; deg += 15.0 {
+			rad := deg * math.Pi / 180.0
+			pt := f32.Pt(cx+r*float32(math.Cos(rad)), cy+r*float32(math.Sin(rad)))
+			if deg == 25.0 {
+				p.MoveTo(pt)
+			} else {
+				p.LineTo(pt)
+			}
+		}
+		// Arrowhead on top-right
+		p.MoveTo(f32.Pt(s*0.72, s*0.22))
+		p.LineTo(f32.Pt(s*0.82, s*0.40))
+		p.LineTo(f32.Pt(s*0.64, s*0.42))
+		// Arrowhead on bottom-left
+		p.MoveTo(f32.Pt(s*0.28, s*0.78))
+		p.LineTo(f32.Pt(s*0.18, s*0.60))
+		p.LineTo(f32.Pt(s*0.36, s*0.58))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
 	}
 	return layout.Dimensions{Size: image.Pt(int(s), int(s))}
 }

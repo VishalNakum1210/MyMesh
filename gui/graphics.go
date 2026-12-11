@@ -100,6 +100,10 @@ func blendPixel(img *image.NRGBA, x, y int, c color.NRGBA) {
 }
 
 func rrectSDF(px, py, x0, y0, x1, y1, r float64) float64 {
+	maxR := min(x1-x0, y1-y0) * 0.5
+	if r > maxR {
+		r = max(0, maxR)
+	}
 	cx := (x0 + x1) * 0.5
 	cy := (y0 + y1) * 0.5
 	hw := (x1-x0)*0.5 - r
@@ -278,21 +282,35 @@ func smoothstep(edge0, edge1, x float64) float64 {
 	return t * t * (3 - 2*t)
 }
 
-// paintGlassCard draws a translucent dark glass card, with optional radiant emerald glow halo when highlighted.
-func paintGlassCard(gtx layout.Context, pal Palette, radius unit.Dp, highlighted bool, w layout.Widget) layout.Dimensions {
-	pad := 0
-	if highlighted {
-		pad = gtx.Dp(8)
-	}
+// paintGlassCard draws a clean translucent glass card with crisp stroked border.
+func paintGlassCard(gtx layout.Context, pal Palette, radius unit.Dp, w layout.Widget) layout.Dimensions {
 	return layout.Background{}.Layout(gtx,
 		func(gtx layout.Context) layout.Dimensions {
 			sz := gtx.Constraints.Min
 			if sz.X <= 0 || sz.Y <= 0 {
 				return layout.Dimensions{Size: sz}
 			}
-			r := gtx.Dp(radius)
+			r := min(gtx.Dp(radius), min(sz.X, sz.Y)/2)
+			rr := clip.UniformRRect(image.Rectangle{Max: sz}, r)
+			paint.FillShape(gtx.Ops, pal.Surface, rr.Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, pal.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: 1.15}.Op())
+			return layout.Dimensions{Size: sz}
+		},
+		w,
+	)
+}
+
+// paintDeviceGlassCard draws a device card where all siblings share identical outer glow padding for perfect alignment.
+func paintDeviceGlassCard(gtx layout.Context, pal Palette, radius unit.Dp, highlighted bool, w layout.Widget) layout.Dimensions {
+	pad := gtx.Dp(6)
+	return layout.Background{}.Layout(gtx,
+		func(gtx layout.Context) layout.Dimensions {
+			sz := gtx.Constraints.Min
+			if sz.X <= 0 || sz.Y <= 0 {
+				return layout.Dimensions{Size: sz}
+			}
+			r := min(gtx.Dp(radius), min(max(1, sz.X-pad*2), max(1, sz.Y-pad*2))/2)
 			if highlighted {
-				// Draw soft layered emerald aura outside the card border + radiant border + emerald glass fill.
 				glowOp := cachedImageOp(cacheKey{kind: "glow_card", w: sz.X, h: sz.Y, flag: pal.Dark}, func(cw, ch int) *image.NRGBA {
 					img := image.NewNRGBA(image.Rect(0, 0, cw, ch))
 					x0, y0 := float64(pad), float64(pad)
@@ -302,16 +320,13 @@ func paintGlassCard(gtx layout.Context, pal Palette, radius unit.Dp, highlighted
 						for x := 0; x < cw; x++ {
 							d := rrectSDF(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, rad)
 							if d > 0 {
-								// Outer glow falloff
-								glow := math.Exp(-d*0.36) * 0.55
+								glow := math.Exp(-d*0.42) * 0.50
 								if glow > 0.01 {
 									blendPixel(img, x, y, color.NRGBA{R: 16, G: 210, B: 145, A: uint8(glow * 255)})
 								}
-							} else if d > -1.7 {
-								// Bright emerald border (#34D399)
+							} else if d > -1.6 {
 								blendPixel(img, x, y, color.NRGBA{R: 52, G: 211, B: 153, A: 245})
 							} else {
-								// Dark emerald-tinted glass fill inside highlighted card
 								t := float64(y) / float64(ch)
 								var topC, botC color.NRGBA
 								if pal.Dark {
@@ -333,22 +348,17 @@ func paintGlassCard(gtx layout.Context, pal Palette, radius unit.Dp, highlighted
 				return layout.Dimensions{Size: sz}
 			}
 
-			// Standard translucent dark glass card
-			rr := clip.UniformRRect(image.Rectangle{Max: sz}, r)
-			paint.FillShape(gtx.Ops, pal.Border, rr.Op(gtx.Ops))
-			inner := image.Rectangle{
-				Min: image.Pt(1, 1),
-				Max: image.Pt(max(1, sz.X-1), max(1, sz.Y-1)),
+			cardRect := image.Rectangle{
+				Min: image.Pt(pad, pad),
+				Max: image.Pt(max(pad+1, sz.X-pad), max(pad+1, sz.Y-pad)),
 			}
-			irr := clip.UniformRRect(inner, max(0, r-1))
-			paint.FillShape(gtx.Ops, pal.Surface, irr.Op(gtx.Ops))
+			rr := clip.UniformRRect(cardRect, r)
+			paint.FillShape(gtx.Ops, pal.Surface, rr.Op(gtx.Ops))
+			paint.FillShape(gtx.Ops, pal.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: 1.15}.Op())
 			return layout.Dimensions{Size: sz}
 		},
 		func(gtx layout.Context) layout.Dimensions {
-			if !highlighted {
-				return w(gtx)
-			}
-			return layout.UniformInset(unit.Dp(8)).Layout(gtx, w)
+			return layout.UniformInset(unit.Dp(6)).Layout(gtx, w)
 		},
 	)
 }
@@ -435,7 +445,7 @@ func paintTileGlass(gtx layout.Context, keyName string, topC, botC, borderC colo
 			if sz.X <= 0 || sz.Y <= 0 {
 				return layout.Dimensions{Size: sz}
 			}
-			r := float64(gtx.Dp(12))
+			r := min(float64(gtx.Dp(12)), float64(min(sz.X, sz.Y))*0.5)
 			tileOp := cachedImageOp(cacheKey{kind: "tile_" + keyName, w: sz.X, h: sz.Y, flag: hovered}, func(cw, ch int) *image.NRGBA {
 				img := image.NewNRGBA(image.Rect(0, 0, cw, ch))
 				tC, bC, brC := topC, botC, borderC
