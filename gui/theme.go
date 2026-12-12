@@ -312,6 +312,8 @@ func sidebarNavButton(gtx layout.Context, th *material.Theme, p Palette, btn *wi
 									k = "home_outline"
 								} else if k == "files" && active {
 									k = "files_filled"
+								} else if k == "actions" && active {
+									k = "actions_filled"
 								}
 								return drawNavIcon(gtx, k, iconCol, unit.Dp(16))
 							}),
@@ -456,6 +458,17 @@ func drawNavIcon(gtx layout.Context, kind string, col color.NRGBA, size unit.Dp)
 		p.LineTo(f32.Pt(s*0.88, s*0.30))
 		p.LineTo(f32.Pt(s*0.88, s*0.82))
 		p.LineTo(f32.Pt(s*0.12, s*0.82))
+		p.Close()
+		paint.FillShape(gtx.Ops, col, clip.Outline{Path: p.End()}.Op())
+	case "actions_filled":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.58, s*0.08))
+		p.LineTo(f32.Pt(s*0.20, s*0.54))
+		p.LineTo(f32.Pt(s*0.48, s*0.54))
+		p.LineTo(f32.Pt(s*0.40, s*0.92))
+		p.LineTo(f32.Pt(s*0.80, s*0.44))
+		p.LineTo(f32.Pt(s*0.52, s*0.44))
 		p.Close()
 		paint.FillShape(gtx.Ops, col, clip.Outline{Path: p.End()}.Op())
 	case "actions":
@@ -803,6 +816,55 @@ func drawNavIcon(gtx layout.Context, kind string, col color.NRGBA, size unit.Dp)
 		p.MoveTo(f32.Pt(s*0.74, s*0.26))
 		p.LineTo(f32.Pt(s*0.26, s*0.74))
 		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
+	case "chevron_down":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.22, s*0.36))
+		p.LineTo(f32.Pt(s*0.50, s*0.66))
+		p.LineTo(f32.Pt(s*0.78, s*0.36))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
+	case "grid_4":
+		half := int(s * 0.36)
+		gap := int(s * 0.14)
+		off := int(s * 0.08)
+		r := max(1, int(s*0.08))
+		for row := 0; row < 2; row++ {
+			for c := 0; c < 2; c++ {
+				x0 := off + c*(half+gap)
+				y0 := off + row*(half+gap)
+				rr := clip.UniformRRect(image.Rectangle{
+					Min: image.Pt(x0, y0),
+					Max: image.Pt(x0+half, y0+half),
+				}, r)
+				paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
+			}
+		}
+	case "disk_stack":
+		// 3 stacked rounded disk platters matching Disk Usage card
+		for i := 0; i < 3; i++ {
+			y0 := int(s * (0.14 + float32(i)*0.26))
+			y1 := y0 + int(s*0.20)
+			rr := clip.UniformRRect(image.Rectangle{
+				Min: image.Pt(int(s*0.18), y0),
+				Max: image.Pt(int(s*0.82), y1),
+			}, int(s*0.09))
+			paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
+		}
+	case "broom":
+		// Clean brush/wand icon for utility action card
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.76, s*0.14))
+		p.LineTo(f32.Pt(s*0.48, s*0.50))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: max(float32(2.0), sw*1.3)}.Op())
+		var head clip.Path
+		head.Begin(gtx.Ops)
+		head.MoveTo(f32.Pt(s*0.36, s*0.46))
+		head.LineTo(f32.Pt(s*0.64, s*0.56))
+		head.LineTo(f32.Pt(s*0.50, s*0.86))
+		head.LineTo(f32.Pt(s*0.20, s*0.74))
+		head.Close()
+		paint.FillShape(gtx.Ops, col, clip.Outline{Path: head.End()}.Op())
 	}
 	return layout.Dimensions{Size: image.Pt(int(s), int(s))}
 }

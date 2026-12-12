@@ -462,8 +462,12 @@ func paintTileGlass(gtx layout.Context, keyName string, topC, botC, borderC colo
 
 // drawDeviceHardware renders the embedded transparent hardware device PNG for Windows, Linux, or Android.
 func drawDeviceHardware(gtx layout.Context, platform string) layout.Dimensions {
-	slotW := gtx.Dp(120)
-	slotH := gtx.Dp(72)
+	return drawDeviceHardwareBox(gtx, platform, 120, 72)
+}
+
+func drawDeviceHardwareBox(gtx layout.Context, platform string, wDp, hDp int) layout.Dimensions {
+	slotW := gtx.Dp(unit.Dp(wDp))
+	slotH := gtx.Dp(unit.Dp(hDp))
 	plat := strings.ToLower(platform)
 	fileName := "device_windows.png"
 	if strings.Contains(plat, "linux") || strings.Contains(plat, "ubuntu") {
@@ -480,9 +484,9 @@ func drawDeviceHardware(gtx layout.Context, platform string) layout.Dimensions {
 	scale := min(float32(slotW)/float32(b.Dx()), float32(slotH)/float32(b.Dy()))
 	drawW := int(float32(b.Dx()) * scale)
 	drawH := int(float32(b.Dy()) * scale)
-	offX := gtx.Dp(8)
-	if fileName == "device_android.png" {
-		offX = max(0, (slotW-drawW)/2)
+	offX := max(0, (slotW-drawW)/2)
+	if wDp >= 100 && fileName != "device_android.png" {
+		offX = gtx.Dp(8)
 	}
 	offY := max(0, (slotH-drawH)/2)
 
