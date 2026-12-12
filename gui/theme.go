@@ -840,29 +840,39 @@ func drawNavIcon(gtx layout.Context, kind string, col color.NRGBA, size unit.Dp)
 			}
 		}
 	case "disk_stack":
-		// 3 stacked rounded disk platters matching Disk Usage card
-		for i := 0; i < 3; i++ {
-			y0 := int(s * (0.14 + float32(i)*0.26))
-			y1 := y0 + int(s*0.20)
-			rr := clip.UniformRRect(image.Rectangle{
+		// Crisp cylinder database stack (top oval cap + 2 curved layers)
+		topCap := clip.UniformRRect(image.Rectangle{
+			Min: image.Pt(int(s*0.18), int(s*0.14)),
+			Max: image.Pt(int(s*0.82), int(s*0.36)),
+		}, int(s*0.11))
+		paint.FillShape(gtx.Ops, col, topCap.Op(gtx.Ops))
+		for i := 0; i < 2; i++ {
+			y0 := int(s * (0.42 + float32(i)*0.22))
+			y1 := y0 + int(s*0.16)
+			band := clip.UniformRRect(image.Rectangle{
 				Min: image.Pt(int(s*0.18), y0),
 				Max: image.Pt(int(s*0.82), y1),
-			}, int(s*0.09))
-			paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
+			}, int(s*0.07))
+			paint.FillShape(gtx.Ops, col, band.Op(gtx.Ops))
 		}
 	case "broom":
-		// Clean brush/wand icon for utility action card
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.76, s*0.14))
-		p.LineTo(f32.Pt(s*0.48, s*0.50))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: max(float32(2.0), sw*1.3)}.Op())
+		// Angled handle + collar + wide flared broom head
+		var handle clip.Path
+		handle.Begin(gtx.Ops)
+		handle.MoveTo(f32.Pt(s*0.76, s*0.14))
+		handle.LineTo(f32.Pt(s*0.52, s*0.44))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: handle.End(), Width: max(float32(2.0), sw*1.25)}.Op())
+		var collar clip.Path
+		collar.Begin(gtx.Ops)
+		collar.MoveTo(f32.Pt(s*0.36, s*0.38))
+		collar.LineTo(f32.Pt(s*0.66, s*0.50))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: collar.End(), Width: max(float32(2.4), sw*1.5)}.Op())
 		var head clip.Path
 		head.Begin(gtx.Ops)
-		head.MoveTo(f32.Pt(s*0.36, s*0.46))
-		head.LineTo(f32.Pt(s*0.64, s*0.56))
-		head.LineTo(f32.Pt(s*0.50, s*0.86))
-		head.LineTo(f32.Pt(s*0.20, s*0.74))
+		head.MoveTo(f32.Pt(s*0.35, s*0.44))
+		head.LineTo(f32.Pt(s*0.63, s*0.55))
+		head.LineTo(f32.Pt(s*0.54, s*0.84))
+		head.LineTo(f32.Pt(s*0.16, s*0.72))
 		head.Close()
 		paint.FillShape(gtx.Ops, col, clip.Outline{Path: head.End()}.Op())
 	}
