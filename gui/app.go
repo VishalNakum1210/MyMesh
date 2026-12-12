@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -58,8 +59,9 @@ type deviceItem struct {
 }
 
 type fileRow struct {
-	Entry  core.FileEntry
-	RowBtn widget.Clickable
+	Entry   core.FileEntry
+	RowBtn  widget.Clickable
+	MoreBtn widget.Clickable
 }
 
 type joinReqRow struct {
@@ -147,14 +149,31 @@ type App struct {
 	capOpts                  []permOption
 	rootOpts                 []rootOption
 
-	// Files (snappy clickable file manager)
-	currentPath string
-	backBtn     widget.Clickable
-	browseBtn   widget.Clickable
-	uploadBtn   widget.Clickable
-	fileRows    []fileRow
-	fileStatus  string
-	onEnrolled  func()
+	// Files (neon file manager workspace)
+	currentPath      string
+	backBtn          widget.Clickable
+	browseBtn        widget.Clickable
+	uploadBtn        widget.Clickable
+	downloadBtn      widget.Clickable
+	fileDevBtn       widget.Clickable
+	breadHomeBtn     widget.Clickable
+	breadRootBtn     widget.Clickable
+	breadSegBtns     [8]widget.Clickable
+	sharedFolderBtns [4]widget.Clickable
+	sortNameBtn      widget.Clickable
+	sortAsc          bool
+	selectedFile     int
+	filesTableList   widget.List
+	fileRows         []fileRow
+	fileStatus       string
+	transferShow     bool
+	transferKind     string
+	transferTitle    string
+	transferSub      string
+	transferPct      float32
+	transferDone     bool
+	transferCloseBtn widget.Clickable
+	onEnrolled       func()
 
 	// Actions & Audit & Destroy
 	actIDEd             widget.Editor
@@ -170,12 +189,18 @@ type App struct {
 // Run launches the native MyMesh desktop window and blocks until closed.
 func Run(dataDir, hubAddr string, onEnrolled func()) error {
 	a := &App{
-		dataDir:    dataDir,
-		hubAddr:    hubAddr,
-		th:         material.NewTheme(),
-		pal:        DarkPalette,
-		onEnrolled: onEnrolled,
-		peerConns:  make(map[string]*cachedConn),
+		dataDir:       dataDir,
+		hubAddr:       hubAddr,
+		th:            material.NewTheme(),
+		pal:           DarkPalette,
+		onEnrolled:    onEnrolled,
+		peerConns:     make(map[string]*cachedConn),
+		sortAsc:       true,
+		selectedFile:  -1,
+		transferShow:  true,
+		transferKind:  "upload",
+		transferTitle: "Ready for file transfers",
+		transferSub:   "Choose a shared folder to browse, upload, or download",
 		capOpts: []permOption{
 			{Cap: core.CapFilesList, Label: "files.list  — Browse folders", Bool: widget.Bool{Value: true}},
 			{Cap: core.CapFilesRead, Label: "files.read  — Download files", Bool: widget.Bool{Value: true}},
@@ -193,6 +218,7 @@ func Run(dataDir, hubAddr string, onEnrolled func()) error {
 		},
 	}
 	a.mainList.Axis = layout.Vertical
+	a.filesTableList.Axis = layout.Vertical
 	a.cgPass.Mask = '•'
 	a.cgLock.Mask = '•'
 	a.unlockPassEd.Mask = '•'
@@ -498,8 +524,85 @@ func (a *App) handleEvents(gtx layout.Context) {
 		a.setBusy(true, "")
 		go a.doListFiles()
 	}
+	if a.breadHomeBtn.Clicked(gtx) || a.breadRootBtn.Clicked(gtx) {
+		a.currentPath = ""
+		a.selectedFile = -1
+		a.fileStatus = "Loading shared folders..."
+		a.setBusy(true, "")
+		go a.doListFiles()
+	}
+	if a.currentPath != "" {
+		segs := strings.Split(a.currentPath, "/")
+		for i := 0; i < len(segs) && i < len(a.breadSegBtns); i++ {
+			if a.breadSegBtns[i].Clicked(gtx) {
+				a.currentPath = strings.Join(segs[:i+1], "/")
+				a.selectedFile = -1
+				a.fileStatus = "Loading..."
+				a.setBusy(true, "")
+				go a.doListFiles()
+			}
+		}
+	}
+	sharedAliases := [4]string{"docs", "downloads", "desktop", "home"}
+	for i := range a.sharedFolderBtns {
+		if a.sharedFolderBtns[i].Clicked(gtx) {
+			a.currentPath = sharedAliases[i]
+			a.selectedFile = -1
+			a.fileStatus = "Opening " + formatRootLabel(sharedAliases[i]) + "..."
+			a.setBusy(true, "")
+			go a.doListFiles()
+		}
+	}
+	if a.fileDevBtn.Clicked(gtx) && len(a.devices) > 0 {
+		a.selectedDev = (a.selectedDev + 1) % len(a.devices)
+		a.currentPath = ""
+		a.selectedFile = -1
+		a.fileStatus = "Connecting to " + a.devices[a.selectedDev].Name + "..."
+		a.setBusy(true, "")
+		go a.doListFiles()
+	}
+	if a.sortNameBtn.Clicked(gtx) {
+		a.sortAsc = !a.sortAsc
+		a.mu.Lock()
+		sortFileRows(a.fileRows, a.sortAsc)
+		a.mu.Unlock()
+	}
+	if a.transferCloseBtn.Clicked(gtx) {
+		a.transferShow = false
+	}
 	if a.uploadBtn.Clicked(gtx) {
 		go a.doUploadWithPicker()
+	}
+	if a.downloadBtn.Clicked(gtx) {
+		a.mu.Lock()
+		sel := a.selectedFile
+		var target *core.FileEntry
+		if sel >= 0 && sel < len(a.fileRows) && !a.fileRows[sel].Entry.IsDir {
+			cp := a.fileRows[sel].Entry
+			target = &cp
+		} else {
+			for k := range a.fileRows {
+				if !a.fileRows[k].Entry.IsDir {
+					cp := a.fileRows[k].Entry
+					target = &cp
+					a.selectedFile = k
+					break
+				}
+			}
+		}
+		a.mu.Unlock()
+		if target != nil {
+			full := target.Name
+			if a.currentPath != "" {
+				full = a.currentPath + "/" + target.Name
+			}
+			a.setBusy(true, "")
+			go a.doDownload(full, target.Name)
+		} else {
+			a.mu.Lock()
+			a.fileStatus = "Open a folder containing files to download."
+			a.mu.Unlock()
+		}
 	}
 	if a.runActBtn.Clicked(gtx) {
 		a.setBusy(true, "Running action...")
@@ -551,7 +654,8 @@ func (a *App) handleEvents(gtx layout.Context) {
 		}
 	}
 	for i := range rows {
-		if rows[i].RowBtn.Clicked(gtx) {
+		if rows[i].RowBtn.Clicked(gtx) || rows[i].MoreBtn.Clicked(gtx) {
+			a.selectedFile = i
 			row := rows[i].Entry
 			full := row.Name
 			if a.currentPath != "" {
@@ -559,6 +663,7 @@ func (a *App) handleEvents(gtx layout.Context) {
 			}
 			if row.IsDir {
 				a.currentPath = full
+				a.selectedFile = -1
 				a.fileStatus = "Opening " + row.Name + "..."
 				a.setBusy(true, "")
 				go a.doListFiles()
@@ -790,6 +895,31 @@ func (a *App) layoutTopBar(gtx layout.Context) layout.Dimensions {
 	return layout.Inset{Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if a.activeTab == tabFiles {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return drawNavIcon(gtx, "files_outline_emerald", a.pal.Primary, unit.Dp(34))
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									h := material.H5(a.th, "File Manager")
+									h.Color = a.pal.Text
+									h.TextSize = unit.Sp(23)
+									return h.Layout(gtx)
+								}),
+								layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									l := material.Caption(a.th, "Browse and manage files across your devices")
+									l.Color = a.pal.Muted
+									l.TextSize = unit.Sp(12)
+									return l.Layout(gtx)
+								}),
+							)
+						}),
+					)
+				}
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						h := material.H5(a.th, "MyMesh")
@@ -928,6 +1058,13 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 		return a.layoutOnboarding(gtx)
 	}
 
+	if a.activeTab == tabFiles {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(a.layoutTopBar),
+			layout.Flexed(1, a.layoutFilesWorkspace),
+		)
+	}
+
 	sections := []func(layout.Context) layout.Dimensions{
 		a.layoutTopBar,
 	}
@@ -945,8 +1082,6 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 	switch a.activeTab {
 	case tabDevices:
 		sections = append(sections, a.layoutDevicesTab()...)
-	case tabFiles:
-		sections = append(sections, a.layoutFilesTab()...)
 	case tabActions:
 		sections = append(sections, a.layoutActionsTab()...)
 	case tabTerminal:
@@ -1767,117 +1902,619 @@ func (a *App) recordActivity(capability, target, result string) {
 	a.mu.Unlock()
 }
 
-func (a *App) layoutFilesTab() []func(layout.Context) layout.Dimensions {
+func (a *App) layoutFilesWorkspace(gtx layout.Context) layout.Dimensions {
 	a.mu.Lock()
 	peerName := "-"
 	if a.selectedDev < len(a.devices) {
 		peerName = a.devices[a.selectedDev].Name
 	}
-	rows := a.fileRows
-	fstatus := a.fileStatus
 	curPath := a.currentPath
+	fstatus := a.fileStatus
+	tShow := a.transferShow
+	tKind := a.transferKind
+	tTitle := a.transferTitle
+	tSub := a.transferSub
+	tPct := a.transferPct
+	tDone := a.transferDone
 	a.mu.Unlock()
 
-	breadcrumb := "Root (Shared Folders)"
-	if curPath != "" {
-		breadcrumb = "Root / " + strings.ReplaceAll(curPath, "/", " / ")
-	}
-	out := []func(layout.Context) layout.Dimensions{
-		func(gtx layout.Context) layout.Dimensions {
+	children := []layout.FlexChild{
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
-					layout.Rigid(material.H5(a.th, "Files — "+peerName).Layout),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{}.Layout(gtx,
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return outlineIconBtn(gtx, a.th, a.pal, &a.backBtn, "arrow_left", "Back", "")
-							}),
-							layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return outlineIconBtn(gtx, a.th, a.pal, &a.browseBtn, "refresh", "Refresh", "")
-							}),
-							layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return actionBtn(gtx, a.th, &a.uploadBtn, "Upload File", a.pal.Primary, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-							}),
-						)
-					}),
-				)
+				return a.layoutFilesBreadcrumb(gtx, peerName, curPath)
 			})
-		},
-		func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return fillBox(gtx, a.pal.Surface2, a.pal.Border, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
-					return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						l := material.Body2(a.th, breadcrumb)
-						l.Color = a.pal.Secondary
+		}),
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Dp(192)
+					gtx.Constraints.Max.X = gtx.Dp(192)
+					return a.layoutSharedFoldersCard(gtx, curPath)
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.X = gtx.Constraints.Max.X
+							return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										if fstatus == "" {
+											return layout.Dimensions{}
+										}
+										l := material.Caption(a.th, fstatus)
+										l.Color = a.pal.Muted
+										l.TextSize = unit.Sp(11.5)
+										return l.Layout(gtx)
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												return outlineIconBtn(gtx, a.th, a.pal, &a.uploadBtn, "upload", "Upload File", "")
+											}),
+											layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												bg := color.NRGBA{R: 0x10, G: 0x9E, B: 0x6D, A: 0xFF}
+												br := color.NRGBA{R: 0x34, G: 0xD3, B: 0x99, A: 0xFF}
+												if a.downloadBtn.Hovered() {
+													bg = color.NRGBA{R: 0x14, G: 0xB8, B: 0x80, A: 0xFF}
+												}
+												fg := color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
+												return pillButton(gtx, bg, br, unit.Dp(9), &a.downloadBtn, func(gtx layout.Context) layout.Dimensions {
+													return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(13), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+														return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+															layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+																return drawNavIcon(gtx, "download", fg, unit.Dp(13.5))
+															}),
+															layout.Rigid(layout.Spacer{Width: unit.Dp(7)}.Layout),
+															layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+																l := material.Body2(a.th, "Download")
+																l.Color = fg
+																l.TextSize = unit.Sp(12.5)
+																return l.Layout(gtx)
+															}),
+														)
+													})
+												})
+											}),
+										)
+									}),
+								)
+							})
+						}),
+						layout.Flexed(1, a.layoutFilesTableCard),
+					)
+				}),
+			)
+		}),
+	}
+	if tShow {
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return a.layoutTransferBar(gtx, tKind, tTitle, tSub, tPct, tDone)
+			})
+		}))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+}
+
+func (a *App) layoutFilesBreadcrumb(gtx layout.Context, peerName, curPath string) layout.Dimensions {
+	return paintGlassCard(gtx, a.pal, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(14), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			var segs []string
+			if curPath != "" {
+				segs = strings.Split(curPath, "/")
+			}
+			crumbs := []layout.FlexChild{
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return a.breadHomeBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.UniformInset(unit.Dp(3)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return drawNavIcon(gtx, "home", a.pal.Text, unit.Dp(15))
+						})
+					})
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return drawNavIcon(gtx, "chevron_right", a.pal.Muted, unit.Dp(11))
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return a.breadRootBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						col := a.pal.Text
+						if len(segs) == 0 {
+							col = a.pal.Primary
+						}
+						l := material.Body2(a.th, "Shared")
+						l.Color = col
+						l.TextSize = unit.Sp(12.5)
 						return l.Layout(gtx)
 					})
-				})
-			})
-		},
-	}
-	if fstatus != "" {
-		out = append(out, func(gtx layout.Context) layout.Dimensions {
-			l := material.Caption(a.th, fstatus)
-			l.Color = a.pal.Muted
-			return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, l.Layout)
+				}),
+			}
+			for i, seg := range segs {
+				if i >= len(a.breadSegBtns) {
+					break
+				}
+				idx := i
+				label := seg
+				if idx == 0 {
+					label = formatRootLabel(seg)
+				}
+				isLast := idx == len(segs)-1
+				crumbs = append(crumbs,
+					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return drawNavIcon(gtx, "chevron_right", a.pal.Muted, unit.Dp(11))
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return a.breadSegBtns[idx].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							col := a.pal.Text
+							if isLast {
+								col = a.pal.Primary
+							}
+							l := material.Body2(a.th, label)
+							l.Color = col
+							l.TextSize = unit.Sp(12.5)
+							return l.Layout(gtx)
+						})
+					}),
+				)
+			}
+
+			return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx, crumbs...)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							if peerName == "-" || peerName == "" {
+								return layout.Dimensions{}
+							}
+							return outlineIconBtn(gtx, a.th, a.pal, &a.fileDevBtn, "monitor", peerName, "")
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return outlineIconBtn(gtx, a.th, a.pal, &a.browseBtn, "refresh", "Refresh", "")
+						}),
+					)
+				}),
+			)
 		})
+	})
+}
+
+func (a *App) layoutSharedFoldersCard(gtx layout.Context, curPath string) layout.Dimensions {
+	activeRoot := ""
+	if curPath != "" {
+		activeRoot = strings.ToLower(strings.SplitN(curPath, "/", 2)[0])
 	}
-	for i := range rows {
-		idx := i
-		out = append(out, func(gtx layout.Context) layout.Dimensions {
-			r := &a.fileRows[idx]
-			btnLbl := "Download"
-			tag := "[FILE]"
-			tagCol := a.pal.Muted
-			sizeStr := formatBytes(r.Entry.Size)
-			if r.Entry.IsDir {
-				btnLbl = "Open"
-				tag = "[DIR]"
-				tagCol = a.pal.Secondary
-				sizeStr = ""
+	roots := []struct {
+		alias string
+		label string
+		icon  string
+	}{
+		{"docs", "Documents", "doc_outline"},
+		{"downloads", "Downloads", "download"},
+		{"desktop", "Desktop", "monitor"},
+		{"home", "Home", "home_outline"},
+	}
+
+	return paintGlassCard(gtx, a.pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+		return layout.UniformInset(unit.Dp(14)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			items := []layout.FlexChild{
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Bottom: unit.Dp(12), Left: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						l := material.Subtitle1(a.th, "Shared Folders")
+						l.Color = a.pal.Text
+						l.TextSize = unit.Sp(14.5)
+						return l.Layout(gtx)
+					})
+				}),
 			}
-			bg := a.pal.Surface
-			if r.RowBtn.Hovered() {
-				bg = a.pal.Surface2
-			}
-			return layout.Inset{Top: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return fillBox(gtx, bg, a.pal.Border, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
-					return r.RowBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			for i, rt := range roots {
+				idx := i
+				r := rt
+				selected := activeRoot == r.alias
+				items = append(items, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						drawInner := func(gtx layout.Context) layout.Dimensions {
+							return a.sharedFolderBtns[idx].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								gtx.Constraints.Min.X = gtx.Constraints.Max.X
+								iconCol := a.pal.Muted
+								textCol := a.pal.Muted
+								if selected || a.sharedFolderBtns[idx].Hovered() {
+									iconCol = a.pal.Text
+									textCol = a.pal.Text
+								}
+								return layout.Inset{Top: unit.Dp(9), Bottom: unit.Dp(9), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 									return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											l := material.Caption(a.th, tag)
-											l.Color = tagCol
-											return l.Layout(gtx)
+											return drawNavIcon(gtx, r.icon, iconCol, unit.Dp(16))
 										}),
 										layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
-										layout.Rigid(material.Body2(a.th, r.Entry.Name).Layout),
-										layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											if sizeStr == "" {
-												return layout.Dimensions{}
-											}
-											l := material.Caption(a.th, sizeStr)
-											l.Color = a.pal.Muted
+											l := material.Body2(a.th, r.label)
+											l.Color = textCol
+											l.TextSize = unit.Sp(13)
 											return l.Layout(gtx)
 										}),
 									)
-								}),
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return pillBadge(gtx, a.th, btnLbl, a.pal.Surface2, a.pal.Secondary)
-								}),
-							)
+								})
+							})
+						}
+						if selected {
+							return paintDeviceGlassCard(gtx, a.pal, unit.Dp(10), true, drawInner)
+						}
+						if a.sharedFolderBtns[idx].Hovered() {
+							return fillBox(gtx, a.pal.Surface2, a.pal.Surface2, unit.Dp(10), drawInner)
+						}
+						return drawInner(gtx)
+					})
+				}))
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, items...)
+		})
+	})
+}
+
+func (a *App) layoutFilesTableCard(gtx layout.Context) layout.Dimensions {
+	a.mu.Lock()
+	rows := a.fileRows
+	selFile := a.selectedFile
+	a.mu.Unlock()
+
+	return paintGlassCard(gtx, a.pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(10), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				// Table Header Row
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(10), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Flexed(10, func(gtx layout.Context) layout.Dimensions {
+								return a.sortNameBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+											l := material.Body2(a.th, "Name")
+											l.Color = a.pal.Text
+											l.TextSize = unit.Sp(12.5)
+											return l.Layout(gtx)
+										}),
+										layout.Rigid(layout.Spacer{Width: unit.Dp(5)}.Layout),
+										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+											return drawNavIcon(gtx, "sort_chevrons", a.pal.Muted, unit.Dp(12))
+										}),
+									)
+								})
+							}),
+							layout.Flexed(3, func(gtx layout.Context) layout.Dimensions {
+								l := material.Body2(a.th, "Size")
+								l.Color = a.pal.Text
+								l.TextSize = unit.Sp(12.5)
+								return l.Layout(gtx)
+							}),
+							layout.Flexed(4, func(gtx layout.Context) layout.Dimensions {
+								l := material.Body2(a.th, "Modified")
+								l.Color = a.pal.Text
+								l.TextSize = unit.Sp(12.5)
+								return l.Layout(gtx)
+							}),
+							layout.Flexed(4, func(gtx layout.Context) layout.Dimensions {
+								l := material.Body2(a.th, "Type")
+								l.Color = a.pal.Text
+								l.TextSize = unit.Sp(12.5)
+								return l.Layout(gtx)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Dimensions{Size: image.Pt(gtx.Dp(28), gtx.Dp(1))}
+							}),
+						)
+					})
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					w := gtx.Constraints.Max.X
+					h := gtx.Dp(1)
+					paint.FillShape(gtx.Ops, a.pal.Border, clip.Rect{Max: image.Pt(w, h)}.Op())
+					return layout.Dimensions{Size: image.Pt(w, h)}
+				}),
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					if len(rows) == 0 {
+						return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							l := material.Body2(a.th, "This folder is empty.")
+							l.Color = a.pal.Muted
+							return l.Layout(gtx)
+						})
+					}
+					return material.List(a.th, &a.filesTableList).Layout(gtx, len(rows), func(gtx layout.Context, idx int) layout.Dimensions {
+						r := &a.fileRows[idx]
+						sizeTxt := "-"
+						if !r.Entry.IsDir {
+							sizeTxt = formatBytesCompact(r.Entry.Size)
+						}
+						modTxt := formatFileModified(r.Entry.ModTime)
+						typeTxt := formatFileType(r.Entry)
+
+						rowBg := color.NRGBA{}
+						if selFile == idx {
+							rowBg = a.pal.PrimaryBg
+						} else if r.RowBtn.Hovered() {
+							rowBg = a.pal.Surface2
+						}
+
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								paintRow := func(gtx layout.Context) layout.Dimensions {
+									return layout.Stack{}.Layout(gtx,
+										layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+											return r.RowBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+												return layout.Dimensions{Size: gtx.Constraints.Min}
+											})
+										}),
+										layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+											gtx.Constraints.Min.X = gtx.Constraints.Max.X
+											return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+												return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+													layout.Flexed(10, func(gtx layout.Context) layout.Dimensions {
+														return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+															layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+																if r.Entry.IsDir {
+																	return drawNavIcon(gtx, "files_filled", a.pal.PrimaryDark, unit.Dp(18))
+																}
+																iconCol := color.NRGBA{R: 0xCB, G: 0xD5, B: 0xE1, A: 0xFF}
+																ext := strings.ToLower(filepath.Ext(r.Entry.Name))
+																if ext == ".fig" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".svg" {
+																	iconCol = color.NRGBA{R: 0x3B, G: 0x82, B: 0xF6, A: 0xFF}
+																}
+																return drawNavIcon(gtx, "doc_file", iconCol, unit.Dp(18))
+															}),
+															layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
+															layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+																l := material.Body2(a.th, r.Entry.Name)
+																l.Color = a.pal.Text
+																l.TextSize = unit.Sp(13)
+																l.MaxLines = 1
+																return l.Layout(gtx)
+															}),
+														)
+													}),
+													layout.Flexed(3, func(gtx layout.Context) layout.Dimensions {
+														l := material.Body2(a.th, sizeTxt)
+														l.Color = a.pal.Muted
+														l.TextSize = unit.Sp(12.5)
+														return l.Layout(gtx)
+													}),
+													layout.Flexed(4, func(gtx layout.Context) layout.Dimensions {
+														l := material.Body2(a.th, modTxt)
+														l.Color = a.pal.Muted
+														l.TextSize = unit.Sp(12.5)
+														return l.Layout(gtx)
+													}),
+													layout.Flexed(4, func(gtx layout.Context) layout.Dimensions {
+														l := material.Body2(a.th, typeTxt)
+														l.Color = a.pal.Muted
+														l.TextSize = unit.Sp(12.5)
+														return l.Layout(gtx)
+													}),
+													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+														return r.MoreBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+															return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+																return drawNavIcon(gtx, "dots", a.pal.Muted, unit.Dp(14))
+															})
+														})
+													}),
+												)
+											})
+										}),
+									)
+								}
+								if rowBg.A > 0 {
+									return fillBox(gtx, rowBg, rowBg, unit.Dp(8), paintRow)
+								}
+								return paintRow(gtx)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								if idx == len(rows)-1 {
+									return layout.Dimensions{}
+								}
+								w := gtx.Constraints.Max.X
+								h := gtx.Dp(1)
+								paint.FillShape(gtx.Ops, a.pal.Border, clip.Rect{Max: image.Pt(w, h)}.Op())
+								return layout.Dimensions{Size: image.Pt(w, h)}
+							}),
+						)
+					})
+				}),
+			)
+		})
+	})
+}
+
+func (a *App) layoutTransferBar(gtx layout.Context, kind, title, sub string, pct float32, done bool) layout.Dimensions {
+	if pct < 0 {
+		pct = 0
+	} else if pct > 1 {
+		pct = 1
+	}
+	return paintGlassCard(gtx, a.pal, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(16), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return fillBox(gtx, a.pal.PrimaryBg, a.pal.PrimaryBorder, unit.Dp(18), func(gtx layout.Context) layout.Dimensions {
+						sz := gtx.Dp(36)
+						gtx.Constraints.Min = image.Pt(sz, sz)
+						return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							ic := "upload"
+							if kind == "download" {
+								ic = "download"
+							}
+							return drawNavIcon(gtx, ic, a.pal.Primary, unit.Dp(16))
 						})
 					})
-				})
-			})
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							l := material.Body2(a.th, title)
+							l.Color = a.pal.Text
+							l.TextSize = unit.Sp(13)
+							return l.Layout(gtx)
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							l := material.Caption(a.th, sub)
+							l.Color = a.pal.Muted
+							l.TextSize = unit.Sp(11.5)
+							return l.Layout(gtx)
+						}),
+					)
+				}),
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Left: unit.Dp(28), Right: unit.Dp(20)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						w := gtx.Constraints.Max.X
+						h := gtx.Dp(5)
+						if w <= 0 {
+							return layout.Dimensions{}
+						}
+						paint.FillShape(gtx.Ops, a.pal.Surface2, clip.UniformRRect(image.Rectangle{Max: image.Pt(w, h)}, h/2).Op(gtx.Ops))
+						fw := int(float32(w) * pct)
+						if fw > 0 {
+							paint.FillShape(gtx.Ops, a.pal.Primary, clip.UniformRRect(image.Rectangle{Max: image.Pt(fw, h)}, h/2).Op(gtx.Ops))
+						}
+						return layout.Dimensions{Size: image.Pt(w, h)}
+					})
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					l := material.Body2(a.th, fmt.Sprintf("%d%%", int(pct*100)))
+					l.Color = a.pal.Text
+					l.TextSize = unit.Sp(12.5)
+					return l.Layout(gtx)
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if !done {
+						return layout.Dimensions{}
+					}
+					return fillBox(gtx, a.pal.PrimaryDark, a.pal.PrimaryDark, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
+						sz := gtx.Dp(24)
+						gtx.Constraints.Min = image.Pt(sz, sz)
+						return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return drawNavIcon(gtx, "check", color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}, unit.Dp(13))
+						})
+					})
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return pillButton(gtx, a.pal.Surface2, a.pal.Border, unit.Dp(8), &a.transferCloseBtn, func(gtx layout.Context) layout.Dimensions {
+						sz := gtx.Dp(24)
+						gtx.Constraints.Min = image.Pt(sz, sz)
+						return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return drawNavIcon(gtx, "close", a.pal.Muted, unit.Dp(12))
+						})
+					})
+				}),
+			)
 		})
+	})
+}
+
+func sortFileRows(rows []fileRow, asc bool) {
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Entry.IsDir != rows[j].Entry.IsDir {
+			return rows[i].Entry.IsDir
+		}
+		if asc {
+			return strings.ToLower(rows[i].Entry.Name) < strings.ToLower(rows[j].Entry.Name)
+		}
+		return strings.ToLower(rows[i].Entry.Name) > strings.ToLower(rows[j].Entry.Name)
+	})
+}
+
+func formatRootLabel(alias string) string {
+	switch strings.ToLower(alias) {
+	case "docs":
+		return "Documents"
+	case "downloads":
+		return "Downloads"
+	case "desktop":
+		return "Desktop"
+	case "home":
+		return "Home"
+	default:
+		if alias == "" {
+			return "Shared"
+		}
+		return strings.ToUpper(alias[:1]) + alias[1:]
 	}
-	return out
+}
+
+func formatBytesCompact(b int64) string {
+	switch {
+	case b >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(b)/(1<<30))
+	case b >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(b)/(1<<20))
+	case b >= 1<<10:
+		return fmt.Sprintf("%.0f KB", float64(b)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
+}
+
+func formatFileModified(modTime int64) string {
+	if modTime <= 0 {
+		return "-"
+	}
+	d := time.Since(time.Unix(modTime, 0))
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d hr ago", int(d.Hours()))
+	case d < 30*24*time.Hour:
+		days := int(d.Hours() / 24)
+		if days == 1 {
+			return "1 day ago"
+		}
+		return fmt.Sprintf("%d days ago", days)
+	default:
+		return time.Unix(modTime, 0).Format("Jan 2")
+	}
+}
+
+func formatFileType(e core.FileEntry) string {
+	if e.IsDir {
+		return "Folder"
+	}
+	switch strings.ToLower(filepath.Ext(e.Name)) {
+	case ".fig":
+		return "Figma File"
+	case ".md":
+		return "Markdown"
+	case ".exe", ".msi":
+		return "Executable"
+	case ".pdf":
+		return "PDF File"
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg":
+		return "Image"
+	case ".mp4", ".mkv", ".mov", ".avi":
+		return "Video"
+	case ".zip", ".tar", ".gz", ".7z":
+		return "Archive"
+	case ".go", ".py", ".js", ".ts", ".json", ".yaml", ".yml":
+		return "Code / Config"
+	case ".txt", ".log":
+		return "Text File"
+	default:
+		return "File"
+	}
 }
 
 func formatBytes(b int64) string {
@@ -2534,6 +3171,7 @@ func (a *App) doListFiles() {
 	for i, e := range entries {
 		rows[i] = fileRow{Entry: e}
 	}
+	sortFileRows(rows, a.sortAsc)
 	a.mu.Lock()
 	a.fileRows = rows
 	a.fileStatus = fmt.Sprintf("%d items", len(rows))
@@ -2546,6 +3184,12 @@ func (a *App) doDownload(vpath, baseName string) {
 	dest := filepath.Join(home, "Downloads", "MyMesh", baseName)
 	a.mu.Lock()
 	a.fileStatus = "Downloading " + baseName + "..."
+	a.transferShow = true
+	a.transferKind = "download"
+	a.transferTitle = "Downloading 1 file..."
+	a.transferSub = baseName + "  •  Starting..."
+	a.transferPct = 0.25
+	a.transferDone = false
 	a.mu.Unlock()
 	a.win.Invalidate()
 
@@ -2555,6 +3199,9 @@ func (a *App) doDownload(vpath, baseName string) {
 	if err != nil {
 		a.mu.Lock()
 		a.fileStatus = err.Error()
+		a.transferTitle = "Download failed"
+		a.transferSub = err.Error()
+		a.transferPct = 0
 		a.mu.Unlock()
 		a.setBusy(false, "")
 		return
@@ -2564,11 +3211,19 @@ func (a *App) doDownload(vpath, baseName string) {
 		a.dropCachedPeer(peerID)
 		a.mu.Lock()
 		a.fileStatus = err.Error()
+		a.transferTitle = "Download failed"
+		a.transferSub = err.Error()
+		a.transferPct = 0
 		a.mu.Unlock()
 	} else {
 		a.recordActivity(core.CapFilesRead, baseName, "ok")
+		szTxt := formatBytesCompact(n)
 		a.mu.Lock()
 		a.fileStatus = fmt.Sprintf("Downloaded %s -> %s", formatBytes(n), dest)
+		a.transferTitle = "Download complete"
+		a.transferSub = fmt.Sprintf("%s  •  %s / %s", baseName, szTxt, szTxt)
+		a.transferPct = 1.0
+		a.transferDone = true
 		a.mu.Unlock()
 	}
 	a.setBusy(false, "")
@@ -2592,9 +3247,20 @@ func (a *App) doUploadWithPicker() {
 		}
 		return
 	}
-	remotePath := a.currentPath + "/" + filepath.Base(localPath)
+	base := filepath.Base(localPath)
+	var totalBytes int64
+	if st, statErr := os.Stat(localPath); statErr == nil {
+		totalBytes = st.Size()
+	}
+	remotePath := a.currentPath + "/" + base
 	a.mu.Lock()
-	a.fileStatus = "Uploading " + filepath.Base(localPath) + "..."
+	a.fileStatus = "Uploading " + base + "..."
+	a.transferShow = true
+	a.transferKind = "upload"
+	a.transferTitle = "Uploading 1 file..."
+	a.transferSub = fmt.Sprintf("%s  •  0 KB / %s", base, formatBytesCompact(totalBytes))
+	a.transferPct = 0.25
+	a.transferDone = false
 	a.mu.Unlock()
 	a.setBusy(true, "")
 
@@ -2604,6 +3270,9 @@ func (a *App) doUploadWithPicker() {
 	if err != nil {
 		a.mu.Lock()
 		a.fileStatus = err.Error()
+		a.transferTitle = "Upload failed"
+		a.transferSub = err.Error()
+		a.transferPct = 0
 		a.mu.Unlock()
 		a.setBusy(false, "")
 		return
@@ -2612,12 +3281,20 @@ func (a *App) doUploadWithPicker() {
 		a.dropCachedPeer(peerID)
 		a.mu.Lock()
 		a.fileStatus = err.Error()
+		a.transferTitle = "Upload failed"
+		a.transferSub = err.Error()
+		a.transferPct = 0
 		a.mu.Unlock()
 		a.setBusy(false, "")
 	} else {
-		a.recordActivity(core.CapFilesWrite, filepath.Base(localPath), "ok")
+		a.recordActivity(core.CapFilesWrite, base, "ok")
+		szTxt := formatBytesCompact(totalBytes)
 		a.mu.Lock()
 		a.fileStatus = "Uploaded -> " + remotePath
+		a.transferTitle = "Upload complete"
+		a.transferSub = fmt.Sprintf("%s  •  %s / %s", base, szTxt, szTxt)
+		a.transferPct = 1.0
+		a.transferDone = true
 		a.mu.Unlock()
 		a.doListFiles()
 	}

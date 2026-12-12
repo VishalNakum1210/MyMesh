@@ -307,7 +307,13 @@ func sidebarNavButton(gtx layout.Context, th *material.Theme, p Palette, btn *wi
 					return layout.Inset{Top: unit.Dp(9), Bottom: unit.Dp(9), Left: unit.Dp(16), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return drawNavIcon(gtx, iconKind, iconCol, unit.Dp(16))
+								k := iconKind
+								if k == "home" && !active {
+									k = "home_outline"
+								} else if k == "files" && active {
+									k = "files_filled"
+								}
+								return drawNavIcon(gtx, k, iconCol, unit.Dp(16))
 							}),
 							layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -414,6 +420,22 @@ func drawNavIcon(gtx layout.Context, kind string, col color.NRGBA, size unit.Dp)
 		p.LineTo(f32.Pt(s*0.12, s*0.44))
 		p.Close()
 		paint.FillShape(gtx.Ops, col, clip.Outline{Path: p.End()}.Op())
+	case "home_outline":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.50, s*0.14))
+		p.LineTo(f32.Pt(s*0.86, s*0.44))
+		p.LineTo(f32.Pt(s*0.78, s*0.44))
+		p.LineTo(f32.Pt(s*0.78, s*0.85))
+		p.LineTo(f32.Pt(s*0.59, s*0.85))
+		p.LineTo(f32.Pt(s*0.59, s*0.58))
+		p.LineTo(f32.Pt(s*0.41, s*0.58))
+		p.LineTo(f32.Pt(s*0.41, s*0.85))
+		p.LineTo(f32.Pt(s*0.22, s*0.85))
+		p.LineTo(f32.Pt(s*0.22, s*0.44))
+		p.LineTo(f32.Pt(s*0.14, s*0.44))
+		p.Close()
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
 	case "files":
 		var p clip.Path
 		p.Begin(gtx.Ops)
@@ -706,6 +728,80 @@ func drawNavIcon(gtx layout.Context, kind string, col color.NRGBA, size unit.Dp)
 		p.MoveTo(f32.Pt(s*0.28, s*0.78))
 		p.LineTo(f32.Pt(s*0.18, s*0.60))
 		p.LineTo(f32.Pt(s*0.36, s*0.58))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
+	case "files_outline_emerald":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.12, s*0.22))
+		p.LineTo(f32.Pt(s*0.44, s*0.22))
+		p.LineTo(f32.Pt(s*0.52, s*0.34))
+		p.LineTo(f32.Pt(s*0.88, s*0.34))
+		p.LineTo(f32.Pt(s*0.88, s*0.80))
+		p.LineTo(f32.Pt(s*0.12, s*0.80))
+		p.Close()
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: max(float32(2.2), s*0.10)}.Op())
+	case "chevron_right":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.36, s*0.22))
+		p.LineTo(f32.Pt(s*0.68, s*0.50))
+		p.LineTo(f32.Pt(s*0.36, s*0.78))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
+	case "sort_chevrons":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.28, s*0.38))
+		p.LineTo(f32.Pt(s*0.50, s*0.18))
+		p.LineTo(f32.Pt(s*0.72, s*0.38))
+		p.MoveTo(f32.Pt(s*0.28, s*0.62))
+		p.LineTo(f32.Pt(s*0.50, s*0.82))
+		p.LineTo(f32.Pt(s*0.72, s*0.62))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: max(float32(1.2), sw*0.85)}.Op())
+	case "doc_outline":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.24, s*0.14))
+		p.LineTo(f32.Pt(s*0.62, s*0.14))
+		p.LineTo(f32.Pt(s*0.78, s*0.30))
+		p.LineTo(f32.Pt(s*0.78, s*0.86))
+		p.LineTo(f32.Pt(s*0.24, s*0.86))
+		p.Close()
+		p.MoveTo(f32.Pt(s*0.38, s*0.48))
+		p.LineTo(f32.Pt(s*0.64, s*0.48))
+		p.MoveTo(f32.Pt(s*0.38, s*0.65))
+		p.LineTo(f32.Pt(s*0.64, s*0.65))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
+	case "doc_file":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.22, s*0.12))
+		p.LineTo(f32.Pt(s*0.62, s*0.12))
+		p.LineTo(f32.Pt(s*0.80, s*0.30))
+		p.LineTo(f32.Pt(s*0.80, s*0.88))
+		p.LineTo(f32.Pt(s*0.22, s*0.88))
+		p.Close()
+		paint.FillShape(gtx.Ops, col, clip.Outline{Path: p.End()}.Op())
+		var lines clip.Path
+		lines.Begin(gtx.Ops)
+		lines.MoveTo(f32.Pt(s*0.36, s*0.48))
+		lines.LineTo(f32.Pt(s*0.66, s*0.48))
+		lines.MoveTo(f32.Pt(s*0.36, s*0.66))
+		lines.LineTo(f32.Pt(s*0.60, s*0.66))
+		paint.FillShape(gtx.Ops, color.NRGBA{R: 15, G: 22, B: 28, A: 210}, clip.Stroke{Path: lines.End(), Width: max(float32(1.2), s*0.08)}.Op())
+	case "check":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.22, s*0.52))
+		p.LineTo(f32.Pt(s*0.42, s*0.72))
+		p.LineTo(f32.Pt(s*0.78, s*0.30))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: max(float32(1.8), sw*1.1)}.Op())
+	case "close":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.26, s*0.26))
+		p.LineTo(f32.Pt(s*0.74, s*0.74))
+		p.MoveTo(f32.Pt(s*0.74, s*0.26))
+		p.LineTo(f32.Pt(s*0.26, s*0.74))
 		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
 	}
 	return layout.Dimensions{Size: image.Pt(int(s), int(s))}
