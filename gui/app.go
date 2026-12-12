@@ -1248,9 +1248,11 @@ func (a *App) layoutDeviceCard(gtx layout.Context, d *deviceItem, highlighted bo
 				})
 			}),
 			layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-				return layout.UniformInset(unit.Dp(15)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				return layout.Inset{Top: unit.Dp(16), Bottom: unit.Dp(15), Left: unit.Dp(18), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.X = gtx.Constraints.Max.X
 							return layout.Flex{Alignment: layout.Start, Spacing: layout.SpaceBetween}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return drawDeviceHardware(gtx, d.Platform)
@@ -1296,6 +1298,7 @@ func (a *App) layoutDeviceCard(gtx layout.Context, d *deviceItem, highlighted bo
 						}),
 						layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.X = gtx.Constraints.Max.X
 							return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceStart}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									bg := a.pal.Surface2
@@ -1335,10 +1338,11 @@ func (a *App) layoutDeviceCard(gtx layout.Context, d *deviceItem, highlighted bo
 
 func (a *App) layoutRecentActivityCard(gtx layout.Context, recent []core.AuditEntry) layout.Dimensions {
 	return paintGlassCard(gtx, a.pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-		gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(176))
+		gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(192))
 		return layout.UniformInset(unit.Dp(18)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			rows := []layout.FlexChild{
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
 					return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1465,7 +1469,7 @@ func (a *App) layoutActivityRow(gtx layout.Context, e core.AuditEntry, divider b
 
 func (a *App) layoutQuickActionsCard(gtx layout.Context) layout.Dimensions {
 	return paintGlassCard(gtx, a.pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-		gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(176))
+		gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(192))
 		return layout.UniformInset(unit.Dp(18)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1533,21 +1537,24 @@ func (a *App) layoutQuickTile(gtx layout.Context, btn *widget.Clickable, keyName
 	return paintTileGlass(gtx, keyName, topC, botC, borderC, btn.Hovered(), func(gtx layout.Context) layout.Dimensions {
 		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			return layout.Inset{Top: unit.Dp(16), Bottom: unit.Dp(14), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return drawNavIcon(gtx, iconKind, iconFg, unit.Dp(26))
-					}),
-					layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						l := material.Body2(a.th, label)
-						l.Color = a.pal.Text
-						l.TextSize = unit.Sp(12)
-						l.Alignment = text.Middle
-						l.MaxLines = 2
-						return l.Layout(gtx)
-					}),
-				)
+			gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(114))
+			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(16), Bottom: unit.Dp(14), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return drawNavIcon(gtx, iconKind, iconFg, unit.Dp(26))
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							l := material.Body2(a.th, label)
+							l.Color = a.pal.Text
+							l.TextSize = unit.Sp(12)
+							l.Alignment = text.Middle
+							l.MaxLines = 2
+							return l.Layout(gtx)
+						}),
+					)
+				})
 			})
 		})
 	})

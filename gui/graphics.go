@@ -462,8 +462,8 @@ func paintTileGlass(gtx layout.Context, keyName string, topC, botC, borderC colo
 
 // drawDeviceHardware renders the embedded transparent hardware device PNG for Windows, Linux, or Android.
 func drawDeviceHardware(gtx layout.Context, platform string) layout.Dimensions {
-	slotW := gtx.Dp(104)
-	slotH := gtx.Dp(66)
+	slotW := gtx.Dp(120)
+	slotH := gtx.Dp(72)
 	plat := strings.ToLower(platform)
 	fileName := "device_windows.png"
 	if strings.Contains(plat, "linux") || strings.Contains(plat, "ubuntu") {
@@ -480,10 +480,9 @@ func drawDeviceHardware(gtx layout.Context, platform string) layout.Dimensions {
 	scale := min(float32(slotW)/float32(b.Dx()), float32(slotH)/float32(b.Dy()))
 	drawW := int(float32(b.Dx()) * scale)
 	drawH := int(float32(b.Dy()) * scale)
-	offX := 0
+	offX := gtx.Dp(8)
 	if fileName == "device_android.png" {
-		// Slightly indent portrait phone within the top-left hardware slot matching mockup proportions.
-		offX = max(0, (slotW-drawW)/3)
+		offX = max(0, (slotW-drawW)/2)
 	}
 	offY := max(0, (slotH-drawH)/2)
 
@@ -541,13 +540,20 @@ func drawSmallOSGlyph(gtx layout.Context, platform string) layout.Dimensions {
 		ant.LineTo(f32.Pt(s*0.80, s*0.10))
 		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: ant.End(), Width: max(float32(1.2), s*0.10)}.Op())
 	default:
-		// Linux green penguin/terminal badge
+		// Crisp mini Tux penguin badge matching reference screenshot
 		col := color.NRGBA{R: 0x84, G: 0xCC, B: 0x16, A: 0xFF}
 		rr := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.18), int(s*0.10)),
-			Max: image.Pt(int(s*0.82), int(s*0.90)),
-		}, int(s*0.28))
+			Min: image.Pt(int(s*0.22), int(s*0.08)),
+			Max: image.Pt(int(s*0.78), int(s*0.86)),
+		}, int(s*0.26))
 		paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
+		belly := clip.UniformRRect(image.Rectangle{
+			Min: image.Pt(int(s*0.34), int(s*0.38)),
+			Max: image.Pt(int(s*0.66), int(s*0.78)),
+		}, int(s*0.14))
+		paint.FillShape(gtx.Ops, color.NRGBA{R: 0x0F, G: 0x16, B: 0x1C, A: 0xFF}, belly.Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(int(s*0.14), int(s*0.82)), Max: image.Pt(int(s*0.44), si)}.Op())
+		paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(int(s*0.56), int(s*0.82)), Max: image.Pt(int(s*0.86), si)}.Op())
 	}
 	return layout.Dimensions{Size: image.Pt(si, si)}
 }

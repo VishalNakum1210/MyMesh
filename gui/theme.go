@@ -551,11 +551,35 @@ func drawNavIcon(gtx layout.Context, kind string, col color.NRGBA, size unit.Dp)
 		p.LineTo(f32.Pt(s*0.22, s*0.78))
 		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
 	case "moon":
-		rr := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.20), int(s*0.20)),
-			Max: image.Pt(int(s*0.80), int(s*0.80)),
-		}, int(s*0.30))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: rr.Path(gtx.Ops), Width: sw * 1.1}.Op())
+		si := int(s)
+		moonOp := cachedImageOp(cacheKey{kind: "moon_crescent", w: si, h: si, flag: col.R > 128}, func(cw, ch int) *image.NRGBA {
+			img := image.NewNRGBA(image.Rect(0, 0, cw, ch))
+			fw, fh := float64(cw), float64(ch)
+			cx, cy, rOuter := fw*0.48, fh*0.50, fw*0.38
+			cutX, cutY, rCut := fw*0.64, fh*0.38, fw*0.32
+			for y := 0; y < ch; y++ {
+				for x := 0; x < cw; x++ {
+					fx, fy := float64(x)+0.5, float64(y)+0.5
+					d1 := math.Hypot(fx-cx, fy-cy) - rOuter
+					d2 := math.Hypot(fx-cutX, fy-cutY) - rCut
+					// Crescent SDF = max(d1, -d2)
+					d := max(d1, -d2)
+					if d < 0.7 {
+						cov := 1.0
+						if d > -0.7 {
+							cov = (0.7 - d) / 1.4
+						}
+						cc := col
+						cc.A = uint8(float64(col.A) * cov)
+						img.SetNRGBA(x, y, cc)
+					}
+				}
+			}
+			return img
+		})
+		defer clip.Rect{Max: image.Pt(si, si)}.Push(gtx.Ops).Pop()
+		moonOp.Add(gtx.Ops)
+		paint.PaintOp{}.Add(gtx.Ops)
 	case "copy":
 		var p clip.Path
 		p.Begin(gtx.Ops)
