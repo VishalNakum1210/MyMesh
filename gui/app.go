@@ -576,8 +576,8 @@ func (a *App) layout(gtx layout.Context) layout.Dimensions {
 
 	return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Min.X = gtx.Dp(212)
-			gtx.Constraints.Max.X = gtx.Dp(212)
+			gtx.Constraints.Min.X = gtx.Dp(204)
+			gtx.Constraints.Max.X = gtx.Dp(204)
 			return a.layoutSidebar(gtx)
 		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -589,7 +589,7 @@ func (a *App) layout(gtx layout.Context) layout.Dimensions {
 					return animatedPulseBar(gtx, a.pal, busy)
 				}),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(16), Bottom: unit.Dp(16), Left: unit.Dp(24), Right: unit.Dp(24)}.Layout(gtx, a.layoutMain)
+					return layout.Inset{Top: unit.Dp(18), Bottom: unit.Dp(18), Left: unit.Dp(28), Right: unit.Dp(28)}.Layout(gtx, a.layoutMain)
 				}),
 			)
 		}),
@@ -1199,20 +1199,20 @@ func (a *App) layoutDevicesTab() []func(layout.Context) layout.Dimensions {
 					}),
 				)
 			}
-			return layout.Inset{Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, cols...)
+			return layout.Inset{Bottom: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Start}.Layout(gtx, cols...)
 			})
 		})
 	}
 
 	// 4. Bottom Two-Column Row: Recent Activity + Quick Actions
 	out = append(out, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-			layout.Flexed(9, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Start}.Layout(gtx,
+			layout.Flexed(10, func(gtx layout.Context) layout.Dimensions {
 				return a.layoutRecentActivityCard(gtx, recent)
 			}),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
-			layout.Flexed(11, func(gtx layout.Context) layout.Dimensions {
+			layout.Rigid(layout.Spacer{Width: unit.Dp(16)}.Layout),
+			layout.Flexed(12, func(gtx layout.Context) layout.Dimensions {
 				return a.layoutQuickActionsCard(gtx)
 			}),
 		)
@@ -1335,7 +1335,8 @@ func (a *App) layoutDeviceCard(gtx layout.Context, d *deviceItem, highlighted bo
 
 func (a *App) layoutRecentActivityCard(gtx layout.Context, recent []core.AuditEntry) layout.Dimensions {
 	return paintGlassCard(gtx, a.pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(176))
+		return layout.UniformInset(unit.Dp(18)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			rows := []layout.FlexChild{
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -1464,7 +1465,8 @@ func (a *App) layoutActivityRow(gtx layout.Context, e core.AuditEntry, divider b
 
 func (a *App) layoutQuickActionsCard(gtx layout.Context) layout.Dimensions {
 	return paintGlassCard(gtx, a.pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(176))
+		return layout.UniformInset(unit.Dp(18)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {

@@ -1,8 +1,11 @@
 package gui
 
 import (
+	"bytes"
+	"embed"
 	"image"
 	"image/color"
+	"image/png"
 	"math"
 	"strings"
 	"sync"
@@ -15,6 +18,36 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 )
+
+//go:embed assets/*.png
+var deviceAssetsFS embed.FS
+
+var (
+	decodedAssetMu sync.Mutex
+	decodedAssets  = make(map[string]image.Image)
+)
+
+func loadDeviceAsset(name string) image.Image {
+	decodedAssetMu.Lock()
+	if img, ok := decodedAssets[name]; ok {
+		decodedAssetMu.Unlock()
+		return img
+	}
+	decodedAssetMu.Unlock()
+
+	raw, err := deviceAssetsFS.ReadFile("assets/" + name)
+	if err != nil {
+		return nil
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+	decodedAssetMu.Lock()
+	decodedAssets[name] = img
+	decodedAssetMu.Unlock()
+	return img
+}
 
 type cacheKey struct {
 	kind string
@@ -121,27 +154,6 @@ func rrectSDF(px, py, x0, y0, x1, y1, r float64) float64 {
 	return math.Sqrt(ax*ax+ay*ay) + min(max(dx, dy), 0) - r
 }
 
-func drawSmoothRRect(img *image.NRGBA, x0, y0, x1, y1, r float64, c color.NRGBA) {
-	minX := max(0, int(math.Floor(x0-1)))
-	maxX := min(img.Rect.Dx()-1, int(math.Ceil(x1+1)))
-	minY := max(0, int(math.Floor(y0-1)))
-	maxY := min(img.Rect.Dy()-1, int(math.Ceil(y1+1)))
-	for y := minY; y <= maxY; y++ {
-		for x := minX; x <= maxX; x++ {
-			d := rrectSDF(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
-			if d < 0.7 {
-				cov := 1.0
-				if d > -0.7 {
-					cov = (0.7 - d) / 1.4
-				}
-				cc := c
-				cc.A = uint8(float64(c.A) * cov)
-				blendPixel(img, x, y, cc)
-			}
-		}
-	}
-}
-
 func drawSmoothCircle(img *image.NRGBA, cx, cy, rad float64, c color.NRGBA) {
 	minX := max(0, int(math.Floor(cx-rad-1)))
 	maxX := min(img.Rect.Dx()-1, int(math.Ceil(cx+rad+1)))
@@ -156,30 +168,6 @@ func drawSmoothCircle(img *image.NRGBA, cx, cy, rad float64, c color.NRGBA) {
 				cov := 1.0
 				if d > -0.7 {
 					cov = (0.7 - d) / 1.4
-				}
-				cc := c
-				cc.A = uint8(float64(c.A) * cov)
-				blendPixel(img, x, y, cc)
-			}
-		}
-	}
-}
-
-func drawSmoothEllipse(img *image.NRGBA, cx, cy, rx, ry float64, c color.NRGBA) {
-	minX := max(0, int(math.Floor(cx-rx-1)))
-	maxX := min(img.Rect.Dx()-1, int(math.Ceil(cx+rx+1)))
-	minY := max(0, int(math.Floor(cy-ry-1)))
-	maxY := min(img.Rect.Dy()-1, int(math.Ceil(cy+ry+1)))
-	for y := minY; y <= maxY; y++ {
-		for x := minX; x <= maxX; x++ {
-			nx := (float64(x) + 0.5 - cx) / rx
-			ny := (float64(y) + 0.5 - cy) / ry
-			dist := math.Sqrt(nx*nx + ny*ny)
-			pxDist := (dist - 1.0) * min(rx, ry)
-			if pxDist < 0.7 {
-				cov := 1.0
-				if pxDist > -0.7 {
-					cov = (0.7 - pxDist) / 1.4
 				}
 				cc := c
 				cc.A = uint8(float64(c.A) * cov)
@@ -300,18 +288,19 @@ func paintGlassCard(gtx layout.Context, pal Palette, radius unit.Dp, w layout.Wi
 	)
 }
 
-// paintDeviceGlassCard draws a device card where all siblings share identical outer glow padding for perfect alignment.
+// paintDeviceGlassCard draws a device card flush with sibling sections, painting the emerald glow halo outward when highlighted.
 func paintDeviceGlassCard(gtx layout.Context, pal Palette, radius unit.Dp, highlighted bool, w layout.Widget) layout.Dimensions {
-	pad := gtx.Dp(6)
+	pad := gtx.Dp(8)
 	return layout.Background{}.Layout(gtx,
 		func(gtx layout.Context) layout.Dimensions {
 			sz := gtx.Constraints.Min
 			if sz.X <= 0 || sz.Y <= 0 {
 				return layout.Dimensions{Size: sz}
 			}
-			r := min(gtx.Dp(radius), min(max(1, sz.X-pad*2), max(1, sz.Y-pad*2))/2)
+			r := min(gtx.Dp(radius), min(sz.X, sz.Y)/2)
 			if highlighted {
-				glowOp := cachedImageOp(cacheKey{kind: "glow_card", w: sz.X, h: sz.Y, flag: pal.Dark}, func(cw, ch int) *image.NRGBA {
+				gw, gh := sz.X+pad*2, sz.Y+pad*2
+				glowOp := cachedImageOp(cacheKey{kind: "glow_card", w: gw, h: gh, flag: pal.Dark}, func(cw, ch int) *image.NRGBA {
 					img := image.NewNRGBA(image.Rect(0, 0, cw, ch))
 					x0, y0 := float64(pad), float64(pad)
 					x1, y1 := float64(cw-pad), float64(ch-pad)
@@ -320,18 +309,18 @@ func paintDeviceGlassCard(gtx layout.Context, pal Palette, radius unit.Dp, highl
 						for x := 0; x < cw; x++ {
 							d := rrectSDF(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, rad)
 							if d > 0 {
-								glow := math.Exp(-d*0.42) * 0.50
+								glow := math.Exp(-d*0.36) * 0.52
 								if glow > 0.01 {
 									blendPixel(img, x, y, color.NRGBA{R: 16, G: 210, B: 145, A: uint8(glow * 255)})
 								}
 							} else if d > -1.6 {
 								blendPixel(img, x, y, color.NRGBA{R: 52, G: 211, B: 153, A: 245})
 							} else {
-								t := float64(y) / float64(ch)
+								t := float64(y-pad) / float64(max(1, ch-pad*2))
 								var topC, botC color.NRGBA
 								if pal.Dark {
-									topC = color.NRGBA{R: 13, G: 38, B: 30, A: 224}
-									botC = color.NRGBA{R: 9, G: 20, B: 22, A: 232}
+									topC = color.NRGBA{R: 13, G: 38, B: 30, A: 226}
+									botC = color.NRGBA{R: 9, G: 20, B: 22, A: 234}
 								} else {
 									topC = color.NRGBA{R: 235, G: 251, B: 245, A: 245}
 									botC = color.NRGBA{R: 255, G: 255, B: 255, A: 245}
@@ -342,24 +331,18 @@ func paintDeviceGlassCard(gtx layout.Context, pal Palette, radius unit.Dp, highl
 					}
 					return img
 				})
-				defer clip.Rect{Max: sz}.Push(gtx.Ops).Pop()
+				defer op.Offset(image.Pt(-pad, -pad)).Push(gtx.Ops).Pop()
 				glowOp.Add(gtx.Ops)
 				paint.PaintOp{}.Add(gtx.Ops)
 				return layout.Dimensions{Size: sz}
 			}
 
-			cardRect := image.Rectangle{
-				Min: image.Pt(pad, pad),
-				Max: image.Pt(max(pad+1, sz.X-pad), max(pad+1, sz.Y-pad)),
-			}
-			rr := clip.UniformRRect(cardRect, r)
+			rr := clip.UniformRRect(image.Rectangle{Max: sz}, r)
 			paint.FillShape(gtx.Ops, pal.Surface, rr.Op(gtx.Ops))
 			paint.FillShape(gtx.Ops, pal.Border, clip.Stroke{Path: rr.Path(gtx.Ops), Width: 1.15}.Op())
 			return layout.Dimensions{Size: sz}
 		},
-		func(gtx layout.Context) layout.Dimensions {
-			return layout.UniformInset(unit.Dp(6)).Layout(gtx, w)
-		},
+		w,
 	)
 }
 
@@ -477,136 +460,52 @@ func paintTileGlass(gtx layout.Context, keyName string, topC, botC, borderC colo
 	)
 }
 
-// drawDeviceHardware renders crisp Windows 11 laptop, Linux Tux laptop, or Android smartphone hardware artwork.
+// drawDeviceHardware renders the embedded transparent hardware device PNG for Windows, Linux, or Android.
 func drawDeviceHardware(gtx layout.Context, platform string) layout.Dimensions {
-	w := gtx.Dp(96)
-	h := gtx.Dp(62)
+	slotW := gtx.Dp(104)
+	slotH := gtx.Dp(66)
 	plat := strings.ToLower(platform)
-	kind := "hw_win"
+	fileName := "device_windows.png"
 	if strings.Contains(plat, "linux") || strings.Contains(plat, "ubuntu") {
-		kind = "hw_linux"
+		fileName = "device_linux.png"
 	} else if strings.Contains(plat, "android") {
-		kind = "hw_android"
+		fileName = "device_android.png"
 	}
 
-	hwOp := cachedImageOp(cacheKey{kind: kind, w: w, h: h}, func(cw, ch int) *image.NRGBA {
-		img := image.NewNRGBA(image.Rect(0, 0, cw, ch))
-		fw, fh := float64(cw), float64(ch)
+	src := loadDeviceAsset(fileName)
+	if src == nil {
+		return layout.Dimensions{Size: image.Pt(slotW, slotH)}
+	}
+	b := src.Bounds()
+	scale := min(float32(slotW)/float32(b.Dx()), float32(slotH)/float32(b.Dy()))
+	drawW := int(float32(b.Dx()) * scale)
+	drawH := int(float32(b.Dy()) * scale)
+	offX := 0
+	if fileName == "device_android.png" {
+		// Slightly indent portrait phone within the top-left hardware slot matching mockup proportions.
+		offX = max(0, (slotW-drawW)/3)
+	}
+	offY := max(0, (slotH-drawH)/2)
 
-		if kind == "hw_android" {
-			// Portrait sleek Android smartphone centered in box
-			px0, py0, px1, py1 := fw*0.26, fh*0.04, fw*0.74, fh*0.96
-			// Outer metal frame
-			drawSmoothRRect(img, px0, py0, px1, py1, fw*0.07, color.NRGBA{R: 75, G: 92, B: 108, A: 255})
-			// Inner dark OLED screen
-			drawSmoothRRect(img, px0+2, py0+2, px1-2, py1-2, fw*0.055, color.NRGBA{R: 12, G: 18, B: 24, A: 255})
-			// Speaker slot
-			drawSmoothRRect(img, fw*0.44, py0+4, fw*0.56, py0+6.5, 1.2, color.NRGBA{R: 55, G: 68, B: 82, A: 255})
-
-			// Glowing green Android robot
-			droidCol := color.NRGBA{R: 140, G: 214, B: 38, A: 255}
-			cx := fw * 0.50
-			// Head dome
-			headY := fh * 0.42
-			headR := fw * 0.115
-			minX := max(0, int(cx-headR-1))
-			maxX := min(cw-1, int(cx+headR+1))
-			minY := max(0, int(headY-headR-1))
-			maxY := min(ch-1, int(headY+1))
-			for y := minY; y <= maxY; y++ {
-				for x := minX; x <= maxX; x++ {
-					dx := float64(x) + 0.5 - cx
-					dy := float64(y) + 0.5 - headY
-					if dy <= 0 && dx*dx+dy*dy <= headR*headR {
-						blendPixel(img, x, y, droidCol)
-					}
-				}
-			}
-			// Antennae
-			for t := 0.0; t <= 1.0; t += 0.06 {
-				drawSmoothCircle(img, cx-headR*0.45-t*fw*0.04, headY-headR*0.75-t*fh*0.09, 1.3, droidCol)
-				drawSmoothCircle(img, cx+headR*0.45+t*fw*0.04, headY-headR*0.75-t*fh*0.09, 1.3, droidCol)
-			}
-			// Eyes
-			drawSmoothCircle(img, cx-headR*0.42, headY-headR*0.36, 1.5, color.NRGBA{R: 12, G: 18, B: 24, A: 255})
-			drawSmoothCircle(img, cx+headR*0.42, headY-headR*0.36, 1.5, color.NRGBA{R: 12, G: 18, B: 24, A: 255})
-			// Torso
-			drawSmoothRRect(img, cx-headR, headY+2.5, cx+headR, headY+fh*0.26, 3.0, droidCol)
-			// Arms
-			drawSmoothRRect(img, cx-headR-fw*0.05, headY+3, cx-headR-1.5, headY+fh*0.21, 2.2, droidCol)
-			drawSmoothRRect(img, cx+headR+1.5, headY+3, cx+headR+fw*0.05, headY+fh*0.21, 2.2, droidCol)
-			// Legs
-			drawSmoothRRect(img, cx-headR*0.58, headY+fh*0.24, cx-headR*0.18, headY+fh*0.37, 2.2, droidCol)
-			drawSmoothRRect(img, cx+headR*0.18, headY+fh*0.24, cx+headR*0.58, headY+fh*0.37, 2.2, droidCol)
-			return img
+	imgOp := cachedImageOp(cacheKey{kind: "asset_" + fileName, w: b.Dx(), h: b.Dy()}, func(w, h int) *image.NRGBA {
+		if nrgba, ok := src.(*image.NRGBA); ok {
+			return nrgba
 		}
-
-		// Sleek metallic dark laptop silhouette (shared by Windows 11 & Linux)
-		lx0, ly0, lx1, ly1 := fw*0.10, fh*0.06, fw*0.90, fh*0.85
-		drawSmoothRRect(img, lx0, ly0, lx1, ly1, 5.0, color.NRGBA{R: 92, G: 106, B: 120, A: 255})
-		drawSmoothRRect(img, lx0+1.8, ly0+1.8, lx1-1.8, ly1-2.0, 3.8, color.NRGBA{R: 12, G: 16, B: 22, A: 255})
-
-		sx0, sy0, sx1, sy1 := lx0+4, ly0+4, lx1-4, ly1-4
-		if kind == "hw_win" {
-			// Windows 11 glowing blue folded bloom wallpaper inside laptop screen
-			sw, sh := sx1-sx0, sy1-sy0
-			for y := int(sy0); y <= int(sy1); y++ {
-				ny := (float64(y) - sy0) / sh
-				for x := int(sx0); x <= int(sx1); x++ {
-					nx := (float64(x) - sx0) / sw
-					// Deep navy blue base
-					r, g, b := 12.0, 26.0, 68.0
-					// Layered bright blue bloom petals
-					p1 := math.Exp(-((nx-0.52)*(nx-0.52)*6.0 + (ny-0.50)*(ny-0.50)*7.0))
-					p2 := math.Exp(-((nx-0.42+0.12*math.Sin(ny*5))*(nx-0.42+0.12*math.Sin(ny*5))*14.0 + (ny-0.45)*(ny-0.45)*5.0))
-					p3 := math.Exp(-((nx-0.60-0.10*math.Cos(ny*4))*(nx-0.60-0.10*math.Cos(ny*4))*14.0 + (ny-0.52)*(ny-0.52)*5.0))
-					p4 := math.Exp(-((nx-0.50)*(nx-0.50)*18.0 + (ny-0.36)*(ny-0.36)*12.0))
-					bloom := p1*0.55 + p2*0.65 + p3*0.70 + p4*0.60
-					r += bloom * 38.0
-					g += bloom * 135.0
-					b += bloom * 215.0
-					blendPixel(img, x, y, color.NRGBA{
-						R: uint8(min(255, r)),
-						G: uint8(min(255, g)),
-						B: uint8(min(255, b)),
-						A: 255,
-					})
-				}
+		out := image.NewNRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				out.Set(x, y, src.At(b.Min.X+x, b.Min.Y+y))
 			}
-		} else {
-			// Black terminal screen with crisp Tux Linux Penguin
-			drawSmoothRRect(img, sx0, sy0, sx1, sy1, 2.5, color.NRGBA{R: 15, G: 19, B: 24, A: 255})
-			cx := (sx0 + sx1) * 0.5
-			cy := (sy0 + sy1) * 0.52
-			// Tux black body & head
-			drawSmoothEllipse(img, cx, cy+fh*0.07, fw*0.105, fh*0.19, color.NRGBA{R: 28, G: 32, B: 38, A: 255})
-			drawSmoothCircle(img, cx, cy-fh*0.14, fw*0.07, color.NRGBA{R: 28, G: 32, B: 38, A: 255})
-			// White belly
-			drawSmoothEllipse(img, cx, cy+fh*0.08, fw*0.068, fh*0.145, color.NRGBA{R: 245, G: 248, B: 252, A: 255})
-			// Eyes
-			drawSmoothEllipse(img, cx-fw*0.024, cy-fh*0.155, fw*0.017, fh*0.028, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-			drawSmoothEllipse(img, cx+fw*0.024, cy-fh*0.155, fw*0.017, fh*0.028, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-			drawSmoothCircle(img, cx-fw*0.020, cy-fh*0.152, 1.3, color.NRGBA{R: 15, G: 19, B: 24, A: 255})
-			drawSmoothCircle(img, cx+fw*0.020, cy-fh*0.152, 1.3, color.NRGBA{R: 15, G: 19, B: 24, A: 255})
-			// Orange beak
-			drawSmoothEllipse(img, cx, cy-fh*0.10, fw*0.032, fh*0.028, color.NRGBA{R: 245, G: 158, B: 11, A: 255})
-			// Orange webbed feet
-			drawSmoothEllipse(img, cx-fw*0.065, cy+fh*0.24, fw*0.048, fh*0.030, color.NRGBA{R: 245, G: 158, B: 11, A: 255})
-			drawSmoothEllipse(img, cx+fw*0.065, cy+fh*0.24, fw*0.048, fh*0.030, color.NRGBA{R: 245, G: 158, B: 11, A: 255})
 		}
-
-		// Sleek silver/dark-gray laptop keyboard deck base
-		drawSmoothRRect(img, fw*0.03, ly1-0.5, fw*0.97, fh*0.93, 3.0, color.NRGBA{R: 132, G: 146, B: 162, A: 255})
-		drawSmoothRRect(img, fw*0.05, fh*0.89, fw*0.95, fh*0.94, 2.5, color.NRGBA{R: 62, G: 74, B: 88, A: 255})
-		// Thumb notch in center of laptop deck
-		drawSmoothRRect(img, fw*0.43, ly1-0.5, fw*0.57, fh*0.885, 1.5, color.NRGBA{R: 72, G: 84, B: 98, A: 255})
-		return img
+		return out
 	})
 
-	defer clip.Rect{Max: image.Pt(w, h)}.Push(gtx.Ops).Pop()
-	hwOp.Add(gtx.Ops)
+	defer op.Offset(image.Pt(offX, offY)).Push(gtx.Ops).Pop()
+	defer clip.Rect{Max: image.Pt(drawW, drawH)}.Push(gtx.Ops).Pop()
+	defer op.Affine(f32.Affine2D{}.Scale(f32.Pt(0, 0), f32.Pt(scale, scale))).Push(gtx.Ops).Pop()
+	imgOp.Add(gtx.Ops)
 	paint.PaintOp{}.Add(gtx.Ops)
-	return layout.Dimensions{Size: image.Pt(w, h)}
+	return layout.Dimensions{Size: image.Pt(slotW, slotH)}
 }
 
 // drawSmallOSGlyph draws the 14dp colored OS badge shown beside the "<Platform> • <Role>" subtitle.
