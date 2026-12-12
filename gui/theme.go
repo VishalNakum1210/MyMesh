@@ -211,10 +211,6 @@ func actionBtn(gtx layout.Context, th *material.Theme, btn *widget.Clickable, te
 	return b.Layout(gtx)
 }
 
-func outlineBtn(gtx layout.Context, th *material.Theme, p Palette, btn *widget.Clickable, text string) layout.Dimensions {
-	return outlineIconBtn(gtx, th, p, btn, "", text, "")
-}
-
 func outlineIconBtn(gtx layout.Context, th *material.Theme, p Palette, btn *widget.Clickable, leftIcon, text, rightIcon string) layout.Dimensions {
 	bg := p.Surface2
 	if btn.Hovered() {
@@ -875,6 +871,41 @@ func drawNavIcon(gtx layout.Context, kind string, col color.NRGBA, size unit.Dp)
 		head.LineTo(f32.Pt(s*0.16, s*0.72))
 		head.Close()
 		paint.FillShape(gtx.Ops, col, clip.Outline{Path: head.End()}.Op())
+	case "logout":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		// Door frame on left
+		p.MoveTo(f32.Pt(s*0.52, s*0.18))
+		p.LineTo(f32.Pt(s*0.20, s*0.18))
+		p.LineTo(f32.Pt(s*0.20, s*0.82))
+		p.LineTo(f32.Pt(s*0.52, s*0.82))
+		// Arrow pointing right out
+		p.MoveTo(f32.Pt(s*0.42, s*0.50))
+		p.LineTo(f32.Pt(s*0.86, s*0.50))
+		p.MoveTo(f32.Pt(s*0.66, s*0.30))
+		p.LineTo(f32.Pt(s*0.86, s*0.50))
+		p.LineTo(f32.Pt(s*0.66, s*0.70))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
+	case "fullscreen":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		// Top-left bracket
+		p.MoveTo(f32.Pt(s*0.14, s*0.36))
+		p.LineTo(f32.Pt(s*0.14, s*0.14))
+		p.LineTo(f32.Pt(s*0.36, s*0.14))
+		// Top-right bracket
+		p.MoveTo(f32.Pt(s*0.64, s*0.14))
+		p.LineTo(f32.Pt(s*0.86, s*0.14))
+		p.LineTo(f32.Pt(s*0.86, s*0.36))
+		// Bottom-right bracket
+		p.MoveTo(f32.Pt(s*0.86, s*0.64))
+		p.LineTo(f32.Pt(s*0.86, s*0.86))
+		p.LineTo(f32.Pt(s*0.64, s*0.86))
+		// Bottom-left bracket
+		p.MoveTo(f32.Pt(s*0.36, s*0.86))
+		p.LineTo(f32.Pt(s*0.14, s*0.86))
+		p.LineTo(f32.Pt(s*0.14, s*0.64))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
 	}
 	return layout.Dimensions{Size: image.Pt(int(s), int(s))}
 }

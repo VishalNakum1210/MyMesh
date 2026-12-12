@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -62,6 +63,12 @@ type fileRow struct {
 	Entry   core.FileEntry
 	RowBtn  widget.Clickable
 	MoreBtn widget.Clickable
+}
+
+type termLine struct {
+	Prompt string
+	Text   string
+	IsErr  bool
 }
 
 type joinReqRow struct {
@@ -122,7 +129,6 @@ type App struct {
 	qaTermBtn        widget.Clickable
 	qaPermBtn        widget.Clickable
 	qaActBtn         widget.Clickable
-	termQuickBtns    [4]widget.Clickable
 	navBtns          [8]widget.Clickable
 
 	// Scroll list
@@ -174,6 +180,22 @@ type App struct {
 	transferDone     bool
 	transferCloseBtn widget.Clickable
 	onEnrolled       func()
+
+	// Remote Terminal (live interactive QUIC PTY shell)
+	termCmdEd       widget.Editor
+	termRunBtn      widget.Clickable
+	termEndBtn      widget.Clickable
+	termDevBtn      widget.Clickable
+	termExpandBtn   widget.Clickable
+	termDevOptBtns  [8]widget.Clickable
+	termDevDropOpen bool
+	termExpanded    bool
+	termStream      core.Stream
+	termPeerID      string
+	termLastActive  time.Time
+	termConnecting  bool
+	termLines       []termLine
+	termOutList     widget.List
 
 	// Actions & Audit & Destroy
 	actIDEd             widget.Editor
@@ -234,6 +256,9 @@ func Run(dataDir, hubAddr string, onEnrolled func()) error {
 	a.mainList.Axis = layout.Vertical
 	a.filesTableList.Axis = layout.Vertical
 	a.actOutList.Axis = layout.Vertical
+	a.termOutList.Axis = layout.Vertical
+	a.termOutList.ScrollToEnd = true
+	a.termCmdEd.Submit = true
 	a.cgPass.Mask = '•'
 	a.cgLock.Mask = '•'
 	a.unlockPassEd.Mask = '•'
@@ -241,7 +266,7 @@ func Run(dataDir, hubAddr string, onEnrolled func()) error {
 	for _, ed := range []*widget.Editor{
 		&a.cgHub, &a.cgPin, &a.cgName, &a.cgPass, &a.cgLock,
 		&a.jgHub, &a.jgPin, &a.jgGroup, &a.jgTok, &a.jgName,
-		&a.unlockPassEd, &a.actIDEd, &a.lockPassEd,
+		&a.unlockPassEd, &a.actIDEd, &a.lockPassEd, &a.termCmdEd,
 	} {
 		ed.SingleLine = true
 	}
@@ -277,6 +302,10 @@ func Run(dataDir, hubAddr string, onEnrolled func()) error {
 func (a *App) closeAllPeerConns() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.termStream != nil {
+		_ = a.termStream.Close()
+		a.termStream = nil
+	}
 	for id, cc := range a.peerConns {
 		_ = cc.conn.Close()
 		_ = cc.tr.Close()
@@ -464,12 +493,40 @@ func (a *App) handleEvents(gtx layout.Context) {
 	if a.qaActBtn.Clicked(gtx) {
 		a.activeTab = tabActions
 	}
-	quickCmds := []string{"uptime", "disk", "memory", "status"}
-	for i := range a.termQuickBtns {
-		if a.termQuickBtns[i].Clicked(gtx) {
-			a.actIDEd.SetText(quickCmds[i])
-			a.setBusy(true, "Running "+quickCmds[i]+"...")
-			go a.doRunAction()
+	if a.termDevBtn.Clicked(gtx) {
+		a.termDevDropOpen = !a.termDevDropOpen
+	}
+	if a.termExpandBtn.Clicked(gtx) {
+		a.termExpanded = !a.termExpanded
+	}
+	for i := range a.termDevOptBtns {
+		if a.termDevOptBtns[i].Clicked(gtx) && i < len(a.devices) {
+			if a.selectedDev != i {
+				a.closeTermSession("")
+				a.selectedDev = i
+			}
+			a.termDevDropOpen = false
+		}
+	}
+	if a.termEndBtn.Clicked(gtx) {
+		a.closeTermSession("Session ended by user.")
+	}
+	termSubmitted := false
+	for {
+		ev, ok := a.termCmdEd.Update(gtx)
+		if !ok {
+			break
+		}
+		if _, isSub := ev.(widget.SubmitEvent); isSub {
+			termSubmitted = true
+		}
+	}
+	if a.termRunBtn.Clicked(gtx) || termSubmitted {
+		cmd := strings.TrimSpace(a.termCmdEd.Text())
+		if cmd != "" {
+			a.termCmdEd.SetText("")
+			a.termDevDropOpen = false
+			go a.sendTermCommand(cmd)
 		}
 	}
 	for i := range a.navBtns {
@@ -955,6 +1012,37 @@ func (a *App) layoutTopBar(gtx layout.Context) layout.Dimensions {
 	return layout.Inset{Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if a.activeTab == tabTerminal {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return fillBox(gtx, a.pal.PrimaryBg, a.pal.PrimaryBorder, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
+								sz := gtx.Dp(42)
+								gtx.Constraints.Min = image.Pt(sz, sz)
+								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return drawNavIcon(gtx, "terminal", a.pal.Primary, unit.Dp(21))
+								})
+							})
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									h := material.H5(a.th, "Remote Terminal")
+									h.Color = a.pal.Text
+									h.TextSize = unit.Sp(23)
+									return h.Layout(gtx)
+								}),
+								layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									l := material.Caption(a.th, "Access Linux devices with an interactive terminal")
+									l.Color = a.pal.Muted
+									l.TextSize = unit.Sp(12)
+									return l.Layout(gtx)
+								}),
+							)
+						}),
+					)
+				}
 				if a.activeTab == tabActions {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1161,6 +1249,12 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 			layout.Flexed(1, a.layoutActionsWorkspace),
 		)
 	}
+	if a.activeTab == tabTerminal {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(a.layoutTopBar),
+			layout.Flexed(1, a.layoutTerminalWorkspace),
+		)
+	}
 
 	sections := []func(layout.Context) layout.Dimensions{
 		a.layoutTopBar,
@@ -1179,8 +1273,6 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 	switch a.activeTab {
 	case tabDevices:
 		sections = append(sections, a.layoutDevicesTab()...)
-	case tabTerminal:
-		sections = append(sections, a.layoutTerminalTab()...)
 	case tabJoinPerms:
 		sections = append(sections, a.layoutJoinPermsTab()...)
 	case tabAudit:
@@ -1790,71 +1882,622 @@ func (a *App) layoutQuickTile(gtx layout.Context, btn *widget.Clickable, keyName
 	})
 }
 
-func (a *App) layoutTerminalTab() []func(layout.Context) layout.Dimensions {
+func (a *App) layoutTerminalWorkspace(gtx layout.Context) layout.Dimensions {
 	a.mu.Lock()
 	devs := a.devices
-	outText := a.actOutput
+	selDev := a.selectedDev
+	hasSess := a.termStream != nil
+	connecting := a.termConnecting
+	lastAct := a.termLastActive
+	lines := append([]termLine(nil), a.termLines...)
+	dropOpen := a.termDevDropOpen
+	expanded := a.termExpanded
 	a.mu.Unlock()
 
-	targetName := "none"
-	if a.selectedDev >= 0 && a.selectedDev < len(devs) {
-		targetName = devs[a.selectedDev].Name
+	var curDev deviceItem
+	if selDev >= 0 && selDev < len(devs) {
+		curDev = devs[selDev]
+	}
+	devName := "linux"
+	if curDev.Name != "" {
+		devName = curDev.Name
+	}
+	promptPrefix := strings.ToLower(strings.ReplaceAll(devName, " ", "-")) + "@mesh:~$ "
+
+	idleTxt := "Idle: --"
+	sessTxt := "0 / 3 sessions"
+	sessDot := a.pal.Offline
+	if hasSess {
+		sessTxt = "1 / 3 sessions"
+		sessDot = a.pal.Primary
+		rem := int((core.ShellIdleTimeout - time.Since(lastAct)).Minutes())
+		if rem < 0 {
+			rem = 0
+		}
+		idleTxt = fmt.Sprintf("Idle: %d min", rem)
+	} else if connecting {
+		sessTxt = "Connecting..."
+		sessDot = a.pal.WarnFg
 	}
 
-	return []func(layout.Context) layout.Dimensions{
-		func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, material.H5(a.th, "Remote Terminal & Quick Commands").Layout)
-		},
-		func(gtx layout.Context) layout.Dimensions {
-			return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-				return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					quickLabels := []string{"uptime", "disk", "memory", "status"}
-					var btns []layout.FlexChild
-					for i, lbl := range quickLabels {
-						if i > 0 {
-							btns = append(btns, layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout))
+	var rows []layout.FlexChild
+	if !expanded {
+		rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return a.layoutTerminalControlBar(gtx, curDev, sessDot, sessTxt)
+			})
+		}))
+	}
+	rows = append(rows, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+		return a.layoutTerminalConsoleCard(gtx, devName, promptPrefix, idleTxt, hasSess, connecting, lines)
+	}))
+
+	return layout.Stack{}.Layout(gtx,
+		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+		}),
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			if !dropOpen || expanded || len(devs) == 0 {
+				return layout.Dimensions{}
+			}
+			return layout.Inset{Top: unit.Dp(92)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(360))
+				return fillBox(gtx, color.NRGBA{R: 0x0F, G: 0x17, B: 0x1E, A: 0xFA}, a.pal.PrimaryBorder, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
+					return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						var items []layout.FlexChild
+						for i := range devs {
+							if i >= len(a.termDevOptBtns) {
+								break
+							}
+							idx := i
+							d := devs[idx]
+							items = append(items, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								bg := color.NRGBA{}
+								if idx == selDev {
+									bg = a.pal.PrimaryBg
+								} else if a.termDevOptBtns[idx].Hovered() {
+									bg = a.pal.Surface2
+								}
+								return fillBox(gtx, bg, bg, unit.Dp(8), func(gtx layout.Context) layout.Dimensions {
+									return a.termDevOptBtns[idx].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										gtx.Constraints.Min.X = gtx.Constraints.Max.X
+										return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+													l := material.Body2(a.th, d.Name+"  ·  "+formatPlatformName(d.Platform))
+													l.Color = a.pal.Text
+													l.TextSize = unit.Sp(12.5)
+													return l.Layout(gtx)
+												}),
+												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+													st := "Offline"
+													col := a.pal.Offline
+													if d.Online {
+														st = "Online"
+														col = a.pal.Primary
+													}
+													l := material.Caption(a.th, st)
+													l.Color = col
+													return l.Layout(gtx)
+												}),
+											)
+										})
+									})
+								})
+							}))
 						}
-						idx := i
-						text := lbl
-						btns = append(btns, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return outlineBtn(gtx, a.th, a.pal, &a.termQuickBtns[idx], text)
-						}))
-					}
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx, items...)
+					})
+				})
+			})
+		}),
+	)
+}
+
+func (a *App) layoutTerminalControlBar(gtx layout.Context, d deviceItem, sessDot color.NRGBA, sessTxt string) layout.Dimensions {
+	name := "No device"
+	sub := "—"
+	if d.Name != "" {
+		name = d.Name
+		sub = formatPlatformName(d.Platform) + "  •  " + formatRoleName(d.Role)
+	}
+	statusTxt := "Offline"
+	badgeBg := a.pal.Surface2
+	badgeBorder := a.pal.Border
+	dotCol := a.pal.Offline
+	fg := a.pal.Muted
+	if d.Online {
+		statusTxt = "Online"
+		badgeBg = a.pal.PrimaryBg
+		badgeBorder = a.pal.PrimaryBorder
+		dotCol = a.pal.Primary
+		fg = a.pal.Text
+		if !a.pal.Dark {
+			fg = a.pal.PrimaryDark
+		}
+	}
+
+	return paintGlassCard(gtx, a.pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		return layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(12), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				// Left: Target Device selector
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							l := material.Body2(a.th, "Target device: "+targetName)
-							l.Color = a.pal.Muted
-							return l.Layout(gtx)
+							return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								l := material.Caption(a.th, "Target Device")
+								l.Color = a.pal.Muted
+								l.TextSize = unit.Sp(11.5)
+								return l.Layout(gtx)
+							})
 						}),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, btns...)
-						}),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return labeledInput(gtx, a.th, a.pal, "Command / Action ID", &a.actIDEd, "uptime, disk, memory, status")
-						}),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return actionBtn(gtx, a.th, &a.runActBtn, "Run Command", a.pal.PrimaryDark, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-						}),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							if outText == "" {
-								outText = "Select a quick command above or enter an allowlisted action ID."
+							boxBg := color.NRGBA{R: 0x0B, G: 0x11, B: 0x15, A: 0xEB}
+							if !a.pal.Dark {
+								boxBg = a.pal.Surface2
 							}
-							return fillBox(gtx, a.pal.Sidebar, a.pal.Border, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
-								return layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									l := material.Caption(a.th, outText)
-									l.Color = a.pal.SidebarText
-									return l.Layout(gtx)
+							if a.termDevBtn.Hovered() {
+								boxBg = a.pal.Surface2
+							}
+							gtx.Constraints.Min.X = gtx.Dp(330)
+							gtx.Constraints.Max.X = gtx.Dp(360)
+							return pillButton(gtx, boxBg, a.pal.Border, unit.Dp(10), &a.termDevBtn, func(gtx layout.Context) layout.Dimensions {
+								gtx.Constraints.Min.X = gtx.Constraints.Max.X
+								gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(52))
+								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									gtx.Constraints.Min.X = gtx.Constraints.Max.X
+									return layout.Inset{Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										gtx.Constraints.Min.X = gtx.Constraints.Max.X
+										return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+														return drawDeviceHardwareBox(gtx, d.Platform, 46, 30)
+													}),
+													layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+														return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+															layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+																l := material.Body2(a.th, name)
+																l.Color = a.pal.Text
+																l.TextSize = unit.Sp(13.5)
+																return l.Layout(gtx)
+															}),
+															layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+																l := material.Caption(a.th, sub)
+																l.Color = a.pal.Muted
+																l.TextSize = unit.Sp(11)
+																return l.Layout(gtx)
+															}),
+														)
+													}),
+												)
+											}),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+														return dotPillBadge(gtx, a.th, statusTxt, badgeBg, badgeBorder, dotCol, fg)
+													}),
+													layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+														return drawNavIcon(gtx, "chevron_down", a.pal.Muted, unit.Dp(12))
+													}),
+												)
+											}),
+										)
+									})
 								})
 							})
 						}),
 					)
-				})
-			})
-		},
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(18)}.Layout),
+				// Vertical separator
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					w := gtx.Dp(1)
+					h := gtx.Dp(54)
+					paint.FillShape(gtx.Ops, a.pal.Border, clip.Rect{Max: image.Pt(w, h)}.Op())
+					return layout.Dimensions{Size: image.Pt(w, h)}
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(20)}.Layout),
+				// Middle: Session status
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								l := material.Caption(a.th, "Session")
+								l.Color = a.pal.Muted
+								l.TextSize = unit.Sp(11.5)
+								return l.Layout(gtx)
+							})
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									sz := gtx.Dp(9)
+									rr := clip.UniformRRect(image.Rectangle{Max: image.Pt(sz, sz)}, sz/2)
+									paint.FillShape(gtx.Ops, sessDot, rr.Op(gtx.Ops))
+									return layout.Dimensions{Size: image.Pt(sz, sz)}
+								}),
+								layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									l := material.Body2(a.th, sessTxt)
+									l.Color = a.pal.Text
+									l.TextSize = unit.Sp(13)
+									return l.Layout(gtx)
+								}),
+							)
+						}),
+					)
+				}),
+				// Right: End Session button
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return outlineIconBtn(gtx, a.th, a.pal, &a.termEndBtn, "logout", "End Session", "")
+				}),
+			)
+		})
+	})
+}
+
+func (a *App) layoutTerminalConsoleCard(gtx layout.Context, devName, promptPrefix, idleTxt string, hasSess, connecting bool, lines []termLine) layout.Dimensions {
+	connLabel := "Ready to connect: " + devName
+	connDot := a.pal.Offline
+	if hasSess {
+		connLabel = "Connected to: " + devName
+		connDot = a.pal.Primary
+	} else if connecting {
+		connLabel = "Connecting to: " + devName + "..."
+		connDot = a.pal.WarnFg
+	}
+
+	return paintGlassCard(gtx, a.pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Top: unit.Dp(14), Bottom: unit.Dp(14), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				// Header bar
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										sz := gtx.Dp(9)
+										rr := clip.UniformRRect(image.Rectangle{Max: image.Pt(sz, sz)}, sz/2)
+										paint.FillShape(gtx.Ops, connDot, rr.Op(gtx.Ops))
+										return layout.Dimensions{Size: image.Pt(sz, sz)}
+									}),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(9)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										l := material.Body2(a.th, connLabel)
+										l.Color = a.pal.Text
+										l.TextSize = unit.Sp(13)
+										return l.Layout(gtx)
+									}),
+								)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return drawNavIcon(gtx, "clock", a.pal.Muted, unit.Dp(14))
+									}),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										l := material.Caption(a.th, idleTxt)
+										l.Color = a.pal.Muted
+										l.TextSize = unit.Sp(12)
+										return l.Layout(gtx)
+									}),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return a.termExpandBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											return layout.UniformInset(unit.Dp(3)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+												return drawNavIcon(gtx, "fullscreen", a.pal.Muted, unit.Dp(15))
+											})
+										})
+									}),
+								)
+							}),
+						)
+					})
+				}),
+				// Black interactive terminal viewport
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					termBg := color.NRGBA{R: 0x05, G: 0x08, B: 0x0B, A: 0xF5}
+					return fillBox(gtx, termBg, a.pal.Border, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
+						return layout.Inset{Top: unit.Dp(14), Bottom: unit.Dp(14), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							total := len(lines) + 1
+							return material.List(a.th, &a.termOutList).Layout(gtx, total, func(gtx layout.Context, idx int) layout.Dimensions {
+								if idx == len(lines) {
+									// Live bottom prompt + white block cursor
+									return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												l := material.Body2(a.th, promptPrefix)
+												l.Color = a.pal.Primary
+												l.TextSize = unit.Sp(13)
+												return l.Layout(gtx)
+											}),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												cw := gtx.Dp(7)
+												ch := gtx.Dp(14)
+												paint.FillShape(gtx.Ops, color.NRGBA{R: 0xF8, G: 0xFA, B: 0xFC, A: 0xFF}, clip.Rect{Max: image.Pt(cw, ch)}.Op())
+												return layout.Dimensions{Size: image.Pt(cw, ch)}
+											}),
+										)
+									})
+								}
+								ln := lines[idx]
+								return layout.Inset{Bottom: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									if ln.Prompt != "" {
+										return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												l := material.Body2(a.th, ln.Prompt)
+												l.Color = a.pal.Primary
+												l.TextSize = unit.Sp(13)
+												return l.Layout(gtx)
+											}),
+											layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+												l := material.Body2(a.th, ln.Text)
+												l.Color = color.NRGBA{R: 0xF8, G: 0xFA, B: 0xFC, A: 0xFF}
+												l.TextSize = unit.Sp(13)
+												return l.Layout(gtx)
+											}),
+										)
+									}
+									col := color.NRGBA{R: 0xE2, G: 0xE8, B: 0xF0, A: 0xFF}
+									if ln.IsErr {
+										col = a.pal.Danger
+									}
+									l := material.Body2(a.th, ln.Text)
+									l.Color = col
+									l.TextSize = unit.Sp(12.5)
+									return l.Layout(gtx)
+								})
+							})
+						})
+					})
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
+				// Bottom command bar
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							boxBg := color.NRGBA{R: 0x09, G: 0x0E, B: 0x13, A: 0xEB}
+							if !a.pal.Dark {
+								boxBg = a.pal.Surface2
+							}
+							return fillBox(gtx, boxBg, a.pal.Border, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
+								gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(44))
+								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									gtx.Constraints.Min.X = gtx.Constraints.Max.X
+									return layout.Inset{Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												return drawNavIcon(gtx, "chevron_right", a.pal.Muted, unit.Dp(13))
+											}),
+											layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+											layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+												e := material.Editor(a.th, &a.termCmdEd, "Type a command...")
+												e.Color = a.pal.Text
+												e.HintColor = a.pal.Muted
+												e.TextSize = unit.Sp(13)
+												return e.Layout(gtx)
+											}),
+										)
+									})
+								})
+							})
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							bg := color.NRGBA{R: 0x10, G: 0x9E, B: 0x6D, A: 0xFF}
+							br := color.NRGBA{R: 0x34, G: 0xD3, B: 0x99, A: 0xFF}
+							if a.termRunBtn.Hovered() {
+								bg = color.NRGBA{R: 0x14, G: 0xB8, B: 0x80, A: 0xFF}
+							}
+							fg := color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
+							return pillButton(gtx, bg, br, unit.Dp(10), &a.termRunBtn, func(gtx layout.Context) layout.Dimensions {
+								gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(44))
+								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Left: unit.Dp(18), Right: unit.Dp(20)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												return drawNavIcon(gtx, "play", fg, unit.Dp(14))
+											}),
+											layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												l := material.Body2(a.th, "Run")
+												l.Color = fg
+												l.TextSize = unit.Sp(13.5)
+												return l.Layout(gtx)
+											}),
+										)
+									})
+								})
+							})
+						}),
+					)
+				}),
+			)
+		})
+	})
+}
+
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07`)
+
+func stripANSI(s string) string {
+	s = ansiEscapeRe.ReplaceAllString(s, "")
+	return strings.ReplaceAll(s, "\r", "")
+}
+
+func (a *App) closeTermSession(reason string) {
+	a.mu.Lock()
+	s := a.termStream
+	a.termStream = nil
+	a.termPeerID = ""
+	a.termConnecting = false
+	if reason != "" {
+		a.termLines = append(a.termLines, termLine{Text: reason, IsErr: false})
+	}
+	a.mu.Unlock()
+	if s != nil {
+		_ = s.Close()
+	}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+func (a *App) sendTermCommand(cmd string) {
+	a.mu.Lock()
+	devs := a.devices
+	sel := a.selectedDev
+	s := a.termStream
+	openPeer := a.termPeerID
+	a.mu.Unlock()
+
+	devName := "linux"
+	targetID := ""
+	if sel >= 0 && sel < len(devs) {
+		devName = devs[sel].Name
+		targetID = devs[sel].ID
+	}
+	promptPrefix := strings.ToLower(strings.ReplaceAll(devName, " ", "-")) + "@mesh:~$ "
+
+	a.mu.Lock()
+	a.termLines = append(a.termLines, termLine{Prompt: promptPrefix, Text: cmd})
+	if s != nil && openPeer == targetID {
+		a.termLastActive = time.Now()
+		a.mu.Unlock()
+		if err := core.WriteFrame(s, []byte(cmd+"\n"), core.MaxControlFrameBytes); err != nil {
+			a.closeTermSession("Write failed: " + err.Error())
+		}
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return
+	}
+	a.termConnecting = true
+	a.mu.Unlock()
+	if s != nil && openPeer != targetID {
+		a.closeTermSession("")
+	}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	conn, peerID, err := a.getOrDialPeer(ctx)
+	if err != nil {
+		a.mu.Lock()
+		a.termConnecting = false
+		a.termLines = append(a.termLines, termLine{Text: err.Error(), IsErr: true})
+		a.mu.Unlock()
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return
+	}
+	ns, err := conn.OpenStreamSync(ctx)
+	if err == nil {
+		if werr := core.WriteStreamHeader(ns, core.StreamShell); werr != nil {
+			_ = ns.Close()
+			err = werr
+		}
+	}
+	if err != nil {
+		a.dropCachedPeer(peerID)
+		a.mu.Lock()
+		a.termConnecting = false
+		a.termLines = append(a.termLines, termLine{Text: err.Error(), IsErr: true})
+		a.mu.Unlock()
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return
+	}
+	ack, err := core.ReadFrame(ns, core.MaxControlFrameBytes)
+	if err != nil {
+		_ = ns.Close()
+		a.mu.Lock()
+		a.termConnecting = false
+		a.termLines = append(a.termLines, termLine{Text: "Shell handshake failed: " + err.Error(), IsErr: true})
+		a.mu.Unlock()
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return
+	}
+	if string(ack) != "OK" {
+		_ = ns.Close()
+		a.mu.Lock()
+		a.termConnecting = false
+		a.termLines = append(a.termLines, termLine{Text: string(ack), IsErr: true})
+		a.mu.Unlock()
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return
+	}
+
+	a.mu.Lock()
+	a.termStream = ns
+	a.termPeerID = peerID
+	a.termConnecting = false
+	a.termLastActive = time.Now()
+	a.mu.Unlock()
+
+	a.recordActivity(core.CapShell, devName, "ok")
+	go a.readShellLoop(ns, peerID)
+
+	if err := core.WriteFrame(ns, []byte(cmd+"\n"), core.MaxControlFrameBytes); err != nil {
+		a.closeTermSession("Write failed: " + err.Error())
+		return
+	}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+func (a *App) readShellLoop(s core.Stream, peerID string) {
+	for {
+		data, err := core.ReadFrame(s, core.MaxControlFrameBytes)
+		if err != nil {
+			a.mu.Lock()
+			if a.termStream == s {
+				a.termStream = nil
+				a.termPeerID = ""
+				if err != io.EOF {
+					a.termLines = append(a.termLines, termLine{Text: "Session closed: " + err.Error(), IsErr: true})
+				}
+			}
+			a.mu.Unlock()
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+			return
+		}
+		clean := stripANSI(string(data))
+		if clean == "" {
+			continue
+		}
+		a.mu.Lock()
+		a.termLastActive = time.Now()
+		for _, ln := range strings.Split(strings.TrimSuffix(clean, "\n"), "\n") {
+			if strings.TrimSpace(ln) == "" && len(a.termLines) > 0 && a.termLines[len(a.termLines)-1].Text == "" {
+				continue
+			}
+			a.termLines = append(a.termLines, termLine{Text: ln})
+		}
+		if len(a.termLines) > 400 {
+			a.termLines = a.termLines[len(a.termLines)-400:]
+		}
+		a.mu.Unlock()
+		if a.win != nil {
+			a.win.Invalidate()
+		}
 	}
 }
 
