@@ -906,6 +906,103 @@ func drawNavIcon(gtx layout.Context, kind string, col color.NRGBA, size unit.Dp)
 		p.LineTo(f32.Pt(s*0.14, s*0.86))
 		p.LineTo(f32.Pt(s*0.14, s*0.64))
 		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
+	case "lock", "lock_open":
+		// Rounded body
+		body := clip.UniformRRect(image.Rectangle{
+			Min: image.Pt(int(s*0.20), int(s*0.44)),
+			Max: image.Pt(int(s*0.80), int(s*0.88)),
+		}, int(s*0.10))
+		paint.FillShape(gtx.Ops, col, body.Op(gtx.Ops))
+		// Keyhole
+		paint.FillShape(gtx.Ops, color.NRGBA{R: 10, G: 24, B: 18, A: 230}, clip.UniformRRect(image.Rectangle{
+			Min: image.Pt(int(s*0.44), int(s*0.58)),
+			Max: image.Pt(int(s*0.56), int(s*0.74)),
+		}, int(s*0.05)).Op(gtx.Ops))
+		// Shackle
+		var sh clip.Path
+		sh.Begin(gtx.Ops)
+		if kind == "lock" {
+			sh.MoveTo(f32.Pt(s*0.32, s*0.44))
+			sh.LineTo(f32.Pt(s*0.32, s*0.28))
+			sh.QuadTo(f32.Pt(s*0.50, s*0.10), f32.Pt(s*0.68, s*0.28))
+			sh.LineTo(f32.Pt(s*0.68, s*0.44))
+		} else {
+			sh.MoveTo(f32.Pt(s*0.32, s*0.44))
+			sh.LineTo(f32.Pt(s*0.32, s*0.26))
+			sh.QuadTo(f32.Pt(s*0.50, s*0.08), f32.Pt(s*0.68, s*0.26))
+		}
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: sh.End(), Width: max(float32(1.8), sw*1.1)}.Op())
+	case "swap_arrows":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		// Top arrow right ->
+		p.MoveTo(f32.Pt(s*0.16, s*0.34))
+		p.LineTo(f32.Pt(s*0.82, s*0.34))
+		p.MoveTo(f32.Pt(s*0.64, s*0.18))
+		p.LineTo(f32.Pt(s*0.84, s*0.34))
+		p.LineTo(f32.Pt(s*0.64, s*0.50))
+		// Bottom arrow <- left
+		p.MoveTo(f32.Pt(s*0.84, s*0.68))
+		p.LineTo(f32.Pt(s*0.18, s*0.68))
+		p.MoveTo(f32.Pt(s*0.36, s*0.52))
+		p.LineTo(f32.Pt(s*0.16, s*0.68))
+		p.LineTo(f32.Pt(s*0.36, s*0.84))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
+	case "alert_circle":
+		rr := clip.UniformRRect(image.Rectangle{
+			Min: image.Pt(int(s*0.10), int(s*0.10)),
+			Max: image.Pt(int(s*0.90), int(s*0.90)),
+		}, int(s*0.40))
+		paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		p.MoveTo(f32.Pt(s*0.50, s*0.28))
+		p.LineTo(f32.Pt(s*0.50, s*0.56))
+		p.MoveTo(f32.Pt(s*0.50, s*0.68))
+		p.LineTo(f32.Pt(s*0.50, s*0.74))
+		paint.FillShape(gtx.Ops, color.NRGBA{R: 20, G: 18, B: 12, A: 245}, clip.Stroke{Path: p.End(), Width: max(float32(2.0), sw*1.2)}.Op())
+	case "trash":
+		var p clip.Path
+		p.Begin(gtx.Ops)
+		// Lid
+		p.MoveTo(f32.Pt(s*0.18, s*0.28))
+		p.LineTo(f32.Pt(s*0.82, s*0.28))
+		p.MoveTo(f32.Pt(s*0.38, s*0.28))
+		p.LineTo(f32.Pt(s*0.38, s*0.16))
+		p.LineTo(f32.Pt(s*0.62, s*0.16))
+		p.LineTo(f32.Pt(s*0.62, s*0.28))
+		// Bin body
+		p.MoveTo(f32.Pt(s*0.26, s*0.32))
+		p.LineTo(f32.Pt(s*0.32, s*0.86))
+		p.LineTo(f32.Pt(s*0.68, s*0.86))
+		p.LineTo(f32.Pt(s*0.74, s*0.32))
+		// Inner slats
+		p.MoveTo(f32.Pt(s*0.44, s*0.44))
+		p.LineTo(f32.Pt(s*0.44, s*0.74))
+		p.MoveTo(f32.Pt(s*0.56, s*0.44))
+		p.LineTo(f32.Pt(s*0.56, s*0.74))
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
 	}
 	return layout.Dimensions{Size: image.Pt(int(s), int(s))}
+}
+
+func emeraldCheckBox(gtx layout.Context, p Palette, b *widget.Bool) layout.Dimensions {
+	return b.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		sz := gtx.Dp(18)
+		bg := color.NRGBA{R: 0x0B, G: 0x11, B: 0x15, A: 0xFF}
+		br := p.Border
+		if b.Value {
+			bg = p.PrimaryDark
+			br = p.Primary
+		}
+		return fillBox(gtx, bg, br, unit.Dp(4.5), func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min = image.Pt(sz, sz)
+			if !b.Value {
+				return layout.Dimensions{Size: image.Pt(sz, sz)}
+			}
+			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return drawNavIcon(gtx, "check", color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}, unit.Dp(12))
+			})
+		})
+	})
 }

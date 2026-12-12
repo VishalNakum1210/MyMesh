@@ -152,6 +152,16 @@ type App struct {
 	joinReqs                 []joinReqRow
 	gSrcIdx, gTgtIdx         int
 	gSrcBtn, gTgtBtn         widget.Clickable
+	permDevBtns              [8]widget.Clickable
+	permSrcDropOpen          bool
+	permTgtDropOpen          bool
+	permSrcOptBtns           [8]widget.Clickable
+	permTgtOptBtns           [8]widget.Clickable
+	permInviteOpen           bool
+	permInviteCloseBtn       widget.Clickable
+	permCopyInvBtn           widget.Clickable
+	revokeBtn                widget.Clickable
+	revokeArmed              bool
 	capOpts                  []permOption
 	rootOpts                 []rootOption
 
@@ -238,13 +248,13 @@ func Run(dataDir, hubAddr string, onEnrolled func()) error {
 		transferTitle: "Ready for file transfers",
 		transferSub:   "Choose a shared folder to browse, upload, or download",
 		capOpts: []permOption{
-			{Cap: core.CapFilesList, Label: "files.list  — Browse folders", Bool: widget.Bool{Value: true}},
-			{Cap: core.CapFilesRead, Label: "files.read  — Download files", Bool: widget.Bool{Value: true}},
-			{Cap: core.CapFilesWrite, Label: "files.write — Upload new files", Bool: widget.Bool{Value: true}},
-			{Cap: core.CapFilesOverwrite, Label: "files.overwrite — Replace existing files"},
-			{Cap: core.CapActionsRun, Label: "actions.run — Run saved commands", Bool: widget.Bool{Value: true}},
-			{Cap: core.CapShell, Label: "shell — Interactive terminal (Linux)"},
-			{Cap: core.CapAuditRead, Label: "audit.read — Read audit log (Admin)"},
+			{Cap: core.CapFilesList, Label: "Browse folders", Bool: widget.Bool{Value: true}},
+			{Cap: core.CapFilesRead, Label: "Download files", Bool: widget.Bool{Value: true}},
+			{Cap: core.CapFilesWrite, Label: "Upload new files", Bool: widget.Bool{Value: true}},
+			{Cap: core.CapFilesOverwrite, Label: "Replace existing files"},
+			{Cap: core.CapActionsRun, Label: "Run saved commands", Bool: widget.Bool{Value: true}},
+			{Cap: core.CapShell, Label: "Interactive terminal (Linux)"},
+			{Cap: core.CapAuditRead, Label: "Read audit log (Admin only)"},
 		},
 		rootOpts: []rootOption{
 			{Alias: "home", Bool: widget.Bool{Value: true}},
@@ -259,6 +269,7 @@ func Run(dataDir, hubAddr string, onEnrolled func()) error {
 	a.termOutList.Axis = layout.Vertical
 	a.termOutList.ScrollToEnd = true
 	a.termCmdEd.Submit = true
+	a.unlockPassEd.Submit = true
 	a.cgPass.Mask = '•'
 	a.cgLock.Mask = '•'
 	a.unlockPassEd.Mask = '•'
@@ -407,7 +418,11 @@ func (a *App) refreshState() {
 	if a.gTgtIdx >= len(items) {
 		a.gTgtIdx = 0
 	}
+	if len(items) > 1 && a.gSrcIdx == a.gTgtIdx {
+		a.gTgtIdx = (a.gSrcIdx + 1) % len(items)
+	}
 	a.mu.Unlock()
+	a.syncPermsFromManifest()
 }
 
 func (a *App) prefillOnboarding() {
@@ -552,7 +567,17 @@ func (a *App) handleEvents(gtx layout.Context) {
 		a.setBusy(true, "Submitting join request...")
 		go a.doJoinGroup()
 	}
-	if a.unlockBtn.Clicked(gtx) {
+	unlockSub := false
+	for {
+		ev, ok := a.unlockPassEd.Update(gtx)
+		if !ok {
+			break
+		}
+		if _, isSub := ev.(widget.SubmitEvent); isSub {
+			unlockSub = true
+		}
+	}
+	if a.unlockBtn.Clicked(gtx) || unlockSub {
 		a.doUnlockAdmin()
 	}
 	if a.lockAdminBtn.Clicked(gtx) {
@@ -562,18 +587,66 @@ func (a *App) handleEvents(gtx layout.Context) {
 		a.setBusy(false, "Admin session locked.")
 	}
 	if a.invBtn.Clicked(gtx) {
+		a.permInviteOpen = true
 		a.setBusy(true, "Generating invite...")
 		go a.doCreateInvite()
 	}
 	if a.reqBtn.Clicked(gtx) {
+		a.permInviteOpen = true
 		a.setBusy(true, "Loading pending requests...")
 		go a.doLoadRequests()
 	}
-	if a.gSrcBtn.Clicked(gtx) && len(a.devices) > 0 {
-		a.gSrcIdx = (a.gSrcIdx + 1) % len(a.devices)
+	if a.permInviteCloseBtn.Clicked(gtx) {
+		a.permInviteOpen = false
 	}
-	if a.gTgtBtn.Clicked(gtx) && len(a.devices) > 0 {
-		a.gTgtIdx = (a.gTgtIdx + 1) % len(a.devices)
+	if a.permCopyInvBtn.Clicked(gtx) && a.invOut != "" {
+		gtx.Execute(clipboard.WriteCmd{
+			Type: "text/plain",
+			Data: io.NopCloser(strings.NewReader(a.invOut)),
+		})
+		a.setBusy(false, "Invite copied to clipboard.")
+	}
+	for i := range a.permDevBtns {
+		if a.permDevBtns[i].Clicked(gtx) && i < len(a.devices) {
+			a.gTgtIdx = i
+			a.revokeArmed = false
+			a.permSrcDropOpen = false
+			a.permTgtDropOpen = false
+			a.syncPermsFromManifest()
+		}
+	}
+	if a.gSrcBtn.Clicked(gtx) {
+		a.permSrcDropOpen = !a.permSrcDropOpen
+		a.permTgtDropOpen = false
+	}
+	if a.gTgtBtn.Clicked(gtx) {
+		a.permTgtDropOpen = !a.permTgtDropOpen
+		a.permSrcDropOpen = false
+	}
+	for i := range a.permSrcOptBtns {
+		if a.permSrcOptBtns[i].Clicked(gtx) && i < len(a.devices) {
+			a.gSrcIdx = i
+			a.permSrcDropOpen = false
+			a.syncPermsFromManifest()
+		}
+	}
+	for i := range a.permTgtOptBtns {
+		if a.permTgtOptBtns[i].Clicked(gtx) && i < len(a.devices) {
+			a.gTgtIdx = i
+			a.revokeArmed = false
+			a.permTgtDropOpen = false
+			a.syncPermsFromManifest()
+		}
+	}
+	if a.revokeBtn.Clicked(gtx) {
+		if !a.revokeArmed {
+			a.revokeArmed = true
+			a.setBusy(false, "Click Revoke Access again to remove selected target device.")
+		} else {
+			a.revokeArmed = false
+			a.setBusy(true, "Revoking device access...")
+			go a.doRevokeDevice()
+		}
 	}
 	if a.grantBtn.Clicked(gtx) {
 		a.setBusy(true, "Saving permissions...")
@@ -1012,6 +1085,37 @@ func (a *App) layoutTopBar(gtx layout.Context) layout.Dimensions {
 	return layout.Inset{Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if a.activeTab == tabJoinPerms {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return fillBox(gtx, a.pal.PrimaryBg, a.pal.PrimaryBorder, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
+								sz := gtx.Dp(42)
+								gtx.Constraints.Min = image.Pt(sz, sz)
+								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return drawNavIcon(gtx, "shield", a.pal.Primary, unit.Dp(22))
+								})
+							})
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									h := material.H5(a.th, "Permissions")
+									h.Color = a.pal.Text
+									h.TextSize = unit.Sp(23)
+									return h.Layout(gtx)
+								}),
+								layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									l := material.Caption(a.th, "Manage device permissions and access controls")
+									l.Color = a.pal.Muted
+									l.TextSize = unit.Sp(12)
+									return l.Layout(gtx)
+								}),
+							)
+						}),
+					)
+				}
 				if a.activeTab == tabTerminal {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1255,6 +1359,12 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 			layout.Flexed(1, a.layoutTerminalWorkspace),
 		)
 	}
+	if a.activeTab == tabJoinPerms {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(a.layoutTopBar),
+			layout.Flexed(1, a.layoutPermsWorkspace),
+		)
+	}
 
 	sections := []func(layout.Context) layout.Dimensions{
 		a.layoutTopBar,
@@ -1273,8 +1383,6 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 	switch a.activeTab {
 	case tabDevices:
 		sections = append(sections, a.layoutDevicesTab()...)
-	case tabJoinPerms:
-		sections = append(sections, a.layoutJoinPermsTab()...)
 	case tabAudit:
 		sections = append(sections, a.layoutAuditTab()...)
 	case tabSecurity:
@@ -3268,176 +3376,799 @@ func formatBytes(b int64) string {
 	}
 }
 
-func (a *App) layoutJoinPermsTab() []func(layout.Context) layout.Dimensions {
+func (a *App) syncPermsFromManifest() {
+	a.mu.Lock()
+	m := a.manifest
+	devs := a.devices
+	srcIdx := a.gSrcIdx
+	tgtIdx := a.gTgtIdx
+	a.mu.Unlock()
+	if m == nil || srcIdx < 0 || srcIdx >= len(devs) || tgtIdx < 0 || tgtIdx >= len(devs) {
+		return
+	}
+	srcID := devs[srcIdx].ID
+	tgtID := devs[tgtIdx].ID
+	var matched *core.PermissionRule
+	for i := range m.Permissions {
+		r := &m.Permissions[i]
+		if r.Source == srcID && r.Target == tgtID {
+			matched = r
+		}
+	}
+	a.mu.Lock()
+	for i := range a.capOpts {
+		if matched == nil {
+			a.capOpts[i].Bool.Value = false
+			continue
+		}
+		has := false
+		for _, c := range matched.Capabilities {
+			if c == a.capOpts[i].Cap {
+				has = true
+				break
+			}
+		}
+		a.capOpts[i].Bool.Value = has
+	}
+	for i := range a.rootOpts {
+		if matched == nil {
+			a.rootOpts[i].Bool.Value = false
+			continue
+		}
+		has := false
+		for _, rt := range matched.RootAliases {
+			if rt == a.rootOpts[i].Alias {
+				has = true
+				break
+			}
+		}
+		a.rootOpts[i].Bool.Value = has
+	}
+	a.mu.Unlock()
+}
+
+func (a *App) layoutPermsWorkspace(gtx layout.Context) layout.Dimensions {
 	a.mu.Lock()
 	unlocked := a.unlockedAdmin != nil
 	devs := a.devices
-	reqs := a.joinReqs
+	srcIdx := a.gSrcIdx
+	tgtIdx := a.gTgtIdx
+	admCount := a.adminCount
+	srcDrop := a.permSrcDropOpen
+	tgtDrop := a.permTgtDropOpen
+	invOpen := a.permInviteOpen
 	invOut := a.invOut
+	reqs := a.joinReqs
+	revArmed := a.revokeArmed
 	a.mu.Unlock()
 
-	srcName, tgtName := "-", "-"
-	if a.gSrcIdx < len(devs) {
-		srcName = devs[a.gSrcIdx].Name
+	var srcDev, tgtDev deviceItem
+	if srcIdx >= 0 && srcIdx < len(devs) {
+		srcDev = devs[srcIdx]
 	}
-	if a.gTgtIdx < len(devs) {
-		tgtName = devs[a.gTgtIdx].Name
+	if tgtIdx >= 0 && tgtIdx < len(devs) {
+		tgtDev = devs[tgtIdx]
 	}
 
-	out := []func(layout.Context) layout.Dimensions{
-		func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, material.H5(a.th, "Join & Permissions").Layout)
-		},
-		// 1. Admin Session Unlock card (unlock once -> zero password prompts for Approve/Invite/Grant)
-		func(gtx layout.Context) layout.Dimensions {
-			return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
-				return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					if unlocked {
-						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return pillBadge(gtx, a.th, "Admin Unlocked — 1-click Approve, Invite & Grant enabled", a.pal.PrimaryBg, a.pal.Primary)
-							}),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return actionBtn(gtx, a.th, &a.lockAdminBtn, "Lock Admin", a.pal.Surface2, a.pal.Text)
-							}),
-						)
-					}
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(material.Subtitle1(a.th, "Unlock Admin Session (enter once)").Layout),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+	return layout.Stack{}.Layout(gtx,
+		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				// 1. Admin Session Status Banner
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return a.layoutPermsAdminBanner(gtx, unlocked)
+					})
+				}),
+				// 2. Main Split Workspace: Devices (left) + Permissions Matrix (right)
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return labeledInput(gtx, a.th, a.pal, "Admin Passphrase", &a.unlockPassEd, "unlocked in memory only until you close or lock")
+							gtx.Constraints.Min.X = gtx.Dp(212)
+							gtx.Constraints.Max.X = gtx.Dp(212)
+							return a.layoutPermsDevicesCard(gtx, devs, tgtIdx)
 						}),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return actionBtn(gtx, a.th, &a.unlockBtn, "Unlock Admin", a.pal.Primary, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+						layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return a.layoutPermsMatrixCard(gtx, srcDev, tgtDev)
 						}),
 					)
-				})
+				}),
+				// 3. Bottom Strip: Admin Warning/Invite + Revoke Access
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+							layout.Flexed(11, func(gtx layout.Context) layout.Dimensions {
+								return a.layoutPermsAdminWarnCard(gtx, admCount)
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+							layout.Flexed(5, func(gtx layout.Context) layout.Dimensions {
+								return a.layoutPermsRevokeCard(gtx, tgtDev, revArmed)
+							}),
+						)
+					})
+				}),
+			)
+		}),
+		// Floating Controller Device Dropdown
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			if !srcDrop || len(devs) == 0 {
+				return layout.Dimensions{}
+			}
+			return layout.Inset{Top: unit.Dp(194), Left: unit.Dp(246)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return a.layoutPermsDevDropdown(gtx, devs, srcIdx, &a.permSrcOptBtns)
 			})
-		},
-		// 2. Invite & Join Requests
-		func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Top: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
-					return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(material.Subtitle1(a.th, "Add Device (1-Click Invite & Approve)").Layout),
-							layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+		}),
+		// Floating Target Device Dropdown
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			if !tgtDrop || len(devs) == 0 {
+				return layout.Dimensions{}
+			}
+			return layout.Inset{Top: unit.Dp(194), Left: unit.Dp(540)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return a.layoutPermsDevDropdown(gtx, devs, tgtIdx, &a.permTgtOptBtns)
+			})
+		}),
+		// Invite & Pending Join Requests Overlay Modal
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			if !invOpen {
+				return layout.Dimensions{}
+			}
+			return a.layoutPermsInviteOverlay(gtx, invOut, reqs)
+		}),
+	)
+}
+
+func (a *App) layoutPermsAdminBanner(gtx layout.Context, unlocked bool) layout.Dimensions {
+	warn := !unlocked
+	return paintBannerGlass(gtx, a.pal, warn, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		return layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(12), Left: unit.Dp(18), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			if unlocked {
+				return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return layout.Flex{}.Layout(gtx,
+								return drawNavIcon(gtx, "lock_open", a.pal.Primary, unit.Dp(24))
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return actionBtn(gtx, a.th, &a.invBtn, "Generate Invite", a.pal.Primary, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+										l := material.Body1(a.th, "Admin Session Unlocked")
+										l.Color = a.pal.Text
+										l.TextSize = unit.Sp(14)
+										return l.Layout(gtx)
 									}),
-									layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+									layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return actionBtn(gtx, a.th, &a.reqBtn, "Load Pending Requests", a.pal.Surface2, a.pal.Text)
+										l := material.Caption(a.th, "Permissions can be managed without re-entering your passphrase.")
+										l.Color = a.pal.Muted
+										l.TextSize = unit.Sp(11.5)
+										return l.Layout(gtx)
+									}),
+								)
+							}),
+						)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return outlineIconBtn(gtx, a.th, a.pal, &a.lockAdminBtn, "lock", "Lock Session", "")
+					}),
+				)
+			}
+			return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return drawNavIcon(gtx, "lock", a.pal.WarnFg, unit.Dp(24))
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									l := material.Body1(a.th, "Admin Session Locked")
+									l.Color = a.pal.Text
+									l.TextSize = unit.Sp(14)
+									return l.Layout(gtx)
+								}),
+								layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									l := material.Caption(a.th, "Unlock once in memory to manage permissions & invites.")
+									l.Color = a.pal.Muted
+									l.TextSize = unit.Sp(11.5)
+									return l.Layout(gtx)
+								}),
+							)
+						}),
+					)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.X = gtx.Dp(200)
+							gtx.Constraints.Max.X = gtx.Dp(220)
+							return fillBox(gtx, color.NRGBA{R: 0x0A, G: 0x0F, B: 0x13, A: 0xEB}, a.pal.Border, unit.Dp(9), func(gtx layout.Context) layout.Dimensions {
+								return layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									e := material.Editor(a.th, &a.unlockPassEd, "Admin passphrase...")
+									e.Color = a.pal.Text
+									e.HintColor = a.pal.Muted
+									e.TextSize = unit.Sp(12.5)
+									return e.Layout(gtx)
+								})
+							})
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							bg := color.NRGBA{R: 0x10, G: 0x9E, B: 0x6D, A: 0xFF}
+							br := color.NRGBA{R: 0x34, G: 0xD3, B: 0x99, A: 0xFF}
+							fg := color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
+							return pillButton(gtx, bg, br, unit.Dp(9), &a.unlockBtn, func(gtx layout.Context) layout.Dimensions {
+								return layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									l := material.Body2(a.th, "Unlock")
+									l.Color = fg
+									l.TextSize = unit.Sp(12.5)
+									return l.Layout(gtx)
+								})
+							})
+						}),
+					)
+				}),
+			)
+		})
+	})
+}
+
+func (a *App) layoutPermsDevicesCard(gtx layout.Context, devs []deviceItem, tgtIdx int) layout.Dimensions {
+	return paintGlassCard(gtx, a.pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+		return layout.UniformInset(unit.Dp(14)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			items := []layout.FlexChild{
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return layout.Inset{Bottom: unit.Dp(12), Left: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								l := material.Subtitle1(a.th, "Devices")
+								l.Color = a.pal.Text
+								l.TextSize = unit.Sp(14.5)
+								return l.Layout(gtx)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return outlineIconBtn(gtx, a.th, a.pal, &a.reqBtn, "", "Requests", "")
+							}),
+						)
+					})
+				}),
+			}
+			for i := range devs {
+				if i >= len(a.permDevBtns) {
+					break
+				}
+				idx := i
+				d := devs[idx]
+				selected := idx == tgtIdx
+				items = append(items, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						inner := func(gtx layout.Context) layout.Dimensions {
+							return a.permDevBtns[idx].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								gtx.Constraints.Min.X = gtx.Constraints.Max.X
+								return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									gtx.Constraints.Min.X = gtx.Constraints.Max.X
+									dotCol := a.pal.Offline
+									stTxt := "Offline"
+									if d.Online {
+										dotCol = a.pal.Primary
+										stTxt = "Online"
+									}
+									return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+											return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+													return drawDeviceHardwareBox(gtx, d.Platform, 34, 24)
+												}),
+												layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+													return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+														layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+															l := material.Body2(a.th, d.Name)
+															l.Color = a.pal.Text
+															l.TextSize = unit.Sp(13)
+															return l.Layout(gtx)
+														}),
+														layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+														layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+															return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+																layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+																	sz := gtx.Dp(6)
+																	rr := clip.UniformRRect(image.Rectangle{Max: image.Pt(sz, sz)}, sz/2)
+																	paint.FillShape(gtx.Ops, dotCol, rr.Op(gtx.Ops))
+																	return layout.Dimensions{Size: image.Pt(sz, sz)}
+																}),
+																layout.Rigid(layout.Spacer{Width: unit.Dp(5)}.Layout),
+																layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+																	l := material.Caption(a.th, stTxt)
+																	l.Color = a.pal.Muted
+																	l.TextSize = unit.Sp(11)
+																	return l.Layout(gtx)
+																}),
+															)
+														}),
+													)
+												}),
+											)
+										}),
+										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+											return drawNavIcon(gtx, "chevron_right", a.pal.Muted, unit.Dp(12))
+										}),
+									)
+								})
+							})
+						}
+						if selected {
+							return paintDeviceGlassCard(gtx, a.pal, unit.Dp(11), true, inner)
+						}
+						bg := color.NRGBA{R: 0x0C, G: 0x12, B: 0x17, A: 0xDF}
+						if !a.pal.Dark {
+							bg = a.pal.Surface2
+						}
+						if a.permDevBtns[idx].Hovered() {
+							bg = a.pal.Surface2
+						}
+						return fillBox(gtx, bg, a.pal.Border, unit.Dp(11), inner)
+					})
+				}))
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, items...)
+		})
+	})
+}
+
+func (a *App) layoutPermsMatrixCard(gtx layout.Context, srcDev, tgtDev deviceItem) layout.Dimensions {
+	srcName, tgtName := "-", "-"
+	if srcDev.Name != "" {
+		srcName = srcDev.Name
+	}
+	if tgtDev.Name != "" {
+		tgtName = tgtDev.Name
+	}
+	capIcons := []string{"files_filled", "download", "upload", "refresh", "play", "terminal", "audit"}
+
+	return paintGlassCard(gtx, a.pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Top: unit.Dp(14), Bottom: unit.Dp(14), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				// Header Row
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return drawNavIcon(gtx, "swap_arrows", a.pal.Primary, unit.Dp(20))
+									}),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(11)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												l := material.Subtitle1(a.th, "Permissions Matrix")
+												l.Color = a.pal.Text
+												l.TextSize = unit.Sp(15)
+												return l.Layout(gtx)
+											}),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												l := material.Caption(a.th, "Select target device and choose allowed actions")
+												l.Color = a.pal.Muted
+												l.TextSize = unit.Sp(11.5)
+												return l.Layout(gtx)
+											}),
+										)
 									}),
 								)
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								if invOut == "" {
-									return layout.Dimensions{}
+								bg := color.NRGBA{R: 0x10, G: 0x9E, B: 0x6D, A: 0xFF}
+								br := color.NRGBA{R: 0x34, G: 0xD3, B: 0x99, A: 0xFF}
+								if a.grantBtn.Hovered() {
+									bg = color.NRGBA{R: 0x14, G: 0xB8, B: 0x80, A: 0xFF}
 								}
-								l := material.Caption(a.th, invOut)
-								l.Color = a.pal.Secondary
-								return layout.Inset{Top: unit.Dp(10)}.Layout(gtx, l.Layout)
+								fg := color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
+								return pillButton(gtx, bg, br, unit.Dp(9), &a.grantBtn, func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												return drawNavIcon(gtx, "check", fg, unit.Dp(13))
+											}),
+											layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												l := material.Body2(a.th, "Save Grant")
+												l.Color = fg
+												l.TextSize = unit.Sp(12.5)
+												return l.Layout(gtx)
+											}),
+										)
+									})
+								})
 							}),
 						)
 					})
-				})
-			})
-		},
-	}
-
-	for i := range reqs {
-		idx := i
-		out = append(out, func(gtx layout.Context) layout.Dimensions {
-			q := &a.joinReqs[idx]
-			return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
-					return layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
-							layout.Rigid(material.Body2(a.th, fmt.Sprintf("%s (%s) · Code: %s · %s", q.Info.Name, q.Info.Platform, q.Info.Code, q.Info.Status)).Layout),
+				}),
+				// Controller Device -> Target Device Selector Row
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Bottom: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.End}.Layout(gtx,
+							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+								return a.layoutPermsDeviceDropBox(gtx, "Controller Device", srcName, srcDev.Platform, &a.gSrcBtn)
+							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								if q.Info.Status != "pending" {
-									return layout.Dimensions{}
-								}
-								return actionBtn(gtx, a.th, &q.Approve, "Approve (1-Click)", a.pal.Primary, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+								return layout.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Bottom: unit.Dp(13)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return drawNavIcon(gtx, "arrow_right", a.pal.Muted, unit.Dp(15))
+								})
+							}),
+							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+								return a.layoutPermsDeviceDropBox(gtx, "Target Device", tgtName, tgtDev.Platform, &a.gTgtBtn)
 							}),
 						)
 					})
-				})
-			})
-		})
-	}
-
-	// 3. Checkbox-based Permissions editor
-	out = append(out, func(gtx layout.Context) layout.Dimensions {
-		return layout.Inset{Top: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return fillBox(gtx, a.pal.Surface, a.pal.Border, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
-				return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					children := []layout.FlexChild{
-						layout.Rigid(material.Subtitle1(a.th, "Permissions (Checkboxes)").Layout),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return layout.Flex{}.Layout(gtx,
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return actionBtn(gtx, a.th, &a.gSrcBtn, "Controller: "+srcName, a.pal.Surface2, a.pal.Text)
-								}),
-								layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return actionBtn(gtx, a.th, &a.gTgtBtn, "Target: "+tgtName, a.pal.Surface2, a.pal.Text)
-								}),
-							)
-						}),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							l := material.Body2(a.th, "Capabilities:")
-							l.Color = a.pal.Muted
-							return l.Layout(gtx)
-						}),
-					}
-					for i := range a.capOpts {
-						opt := &a.capOpts[i]
-						children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							cb := material.CheckBox(a.th, &opt.Bool, opt.Label)
-							cb.Color = a.pal.Text
-							cb.IconColor = a.pal.Primary
-							return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, cb.Layout)
-						}))
-					}
-					children = append(children,
-						layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							l := material.Body2(a.th, "Allowed Shared Folders:")
-							l.Color = a.pal.Muted
-							return l.Layout(gtx)
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							var rootWidgets []layout.FlexChild
-							for i := range a.rootOpts {
-								ro := &a.rootOpts[i]
-								rootWidgets = append(rootWidgets, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									cb := material.CheckBox(a.th, &ro.Bool, ro.Alias)
-									cb.Color = a.pal.Text
-									cb.IconColor = a.pal.Secondary
-									return layout.Inset{Right: unit.Dp(14)}.Layout(gtx, cb.Layout)
+				}),
+				// Two-Column Checkboxes: Capabilities (left) + Shared Folders (right)
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Start}.Layout(gtx,
+						layout.Flexed(12, func(gtx layout.Context) layout.Dimensions {
+							var capRows []layout.FlexChild
+							for i := range a.capOpts {
+								idx := i
+								opt := &a.capOpts[idx]
+								ic := "audit"
+								if idx < len(capIcons) {
+									ic = capIcons[idx]
+								}
+								capRows = append(capRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										gtx.Constraints.Min.X = gtx.Constraints.Max.X
+										return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												return drawNavIcon(gtx, ic, color.NRGBA{R: 0xCB, G: 0xD5, B: 0xE1, A: 0xFF}, unit.Dp(15))
+											}),
+											layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												gtx.Constraints.Min.X = gtx.Dp(112)
+												l := material.Body2(a.th, opt.Cap)
+												l.Color = a.pal.Text
+												l.TextSize = unit.Sp(12.5)
+												return l.Layout(gtx)
+											}),
+											layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+												l := material.Caption(a.th, opt.Label)
+												l.Color = a.pal.Muted
+												l.TextSize = unit.Sp(12)
+												return l.Layout(gtx)
+											}),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												return emeraldCheckBox(gtx, a.pal, &opt.Bool)
+											}),
+										)
+									})
 								}))
 							}
-							return layout.Flex{}.Layout(gtx, rootWidgets...)
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx, capRows...)
 						}),
-						layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return actionBtn(gtx, a.th, &a.grantBtn, "Save Grant", a.pal.Primary, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+						layout.Rigid(layout.Spacer{Width: unit.Dp(26)}.Layout),
+						layout.Flexed(5, func(gtx layout.Context) layout.Dimensions {
+							var rootRows []layout.FlexChild
+							rootRows = append(rootRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									l := material.Body2(a.th, "Shared Folders")
+									l.Color = a.pal.Text
+									l.TextSize = unit.Sp(13.5)
+									return l.Layout(gtx)
+								})
+							}))
+							for i := range a.rootOpts {
+								idx := i
+								ro := &a.rootOpts[idx]
+								rootRows = append(rootRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Bottom: unit.Dp(9)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												return emeraldCheckBox(gtx, a.pal, &ro.Bool)
+											}),
+											layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												l := material.Body2(a.th, ro.Alias)
+												l.Color = a.pal.Text
+												l.TextSize = unit.Sp(12.5)
+												return l.Layout(gtx)
+											}),
+										)
+									})
+								}))
+							}
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rootRows...)
 						}),
 					)
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+				}),
+			)
+		})
+	})
+}
+
+func (a *App) layoutPermsDeviceDropBox(gtx layout.Context, title, name, platform string, btn *widget.Clickable) layout.Dimensions {
+	boxBg := color.NRGBA{R: 0x0B, G: 0x11, B: 0x15, A: 0xEB}
+	if !a.pal.Dark {
+		boxBg = a.pal.Surface2
+	}
+	if btn.Hovered() {
+		boxBg = a.pal.Surface2
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Bottom: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				l := material.Caption(a.th, title)
+				l.Color = a.pal.Muted
+				l.TextSize = unit.Sp(11.5)
+				return l.Layout(gtx)
+			})
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return pillButton(gtx, boxBg, a.pal.Border, unit.Dp(10), btn, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(42))
+				return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return layout.Inset{Left: unit.Dp(10), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						gtx.Constraints.Min.X = gtx.Constraints.Max.X
+						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return drawDeviceHardwareBox(gtx, platform, 30, 20)
+									}),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										l := material.Body2(a.th, name)
+										l.Color = a.pal.Text
+										l.TextSize = unit.Sp(13)
+										return l.Layout(gtx)
+									}),
+								)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return drawNavIcon(gtx, "chevron_down", a.pal.Muted, unit.Dp(12))
+							}),
+						)
+					})
 				})
+			})
+		}),
+	)
+}
+
+func (a *App) layoutPermsDevDropdown(gtx layout.Context, devs []deviceItem, curIdx int, btns *[8]widget.Clickable) layout.Dimensions {
+	gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(260))
+	return fillBox(gtx, color.NRGBA{R: 0x0F, G: 0x17, B: 0x1E, A: 0xFA}, a.pal.PrimaryBorder, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
+		return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			var items []layout.FlexChild
+			for i := range devs {
+				if i >= len(*btns) {
+					break
+				}
+				idx := i
+				d := devs[idx]
+				bg := color.NRGBA{}
+				if idx == curIdx {
+					bg = a.pal.PrimaryBg
+				} else if btns[idx].Hovered() {
+					bg = a.pal.Surface2
+				}
+				items = append(items, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return fillBox(gtx, bg, bg, unit.Dp(7), func(gtx layout.Context) layout.Dimensions {
+						return btns[idx].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.X = gtx.Constraints.Max.X
+							return layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								l := material.Body2(a.th, d.Name+"  ·  "+formatPlatformName(d.Platform))
+								l.Color = a.pal.Text
+								l.TextSize = unit.Sp(12)
+								return l.Layout(gtx)
+							})
+						})
+					})
+				}))
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, items...)
+		})
+	})
+}
+
+func (a *App) layoutPermsAdminWarnCard(gtx layout.Context, adminCount int) layout.Dimensions {
+	bg := color.NRGBA{R: 0x26, G: 0x1D, B: 0x0D, A: 0xEB}
+	br := color.NRGBA{R: 0x69, G: 0x4B, B: 0x17, A: 0xFF}
+	title := "Only one admin in the group"
+	sub := "Consider adding a 2nd admin for better security."
+	if adminCount >= 2 {
+		title = fmt.Sprintf("%d admins protect this group", adminCount)
+		sub = "Invite new devices or manage pending join requests."
+	}
+	if !a.pal.Dark {
+		bg = a.pal.WarnBg
+		br = a.pal.WarnFg
+	}
+	return fillBox(gtx, bg, br, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(62))
+		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			return layout.Inset{Top: unit.Dp(11), Bottom: unit.Dp(11), Left: unit.Dp(16), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return drawNavIcon(gtx, "alert_circle", a.pal.WarnFg, unit.Dp(22))
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(14)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										l := material.Body2(a.th, title)
+										l.Color = color.NRGBA{R: 0xFB, G: 0xBF, B: 0x24, A: 0xFF}
+										if !a.pal.Dark {
+											l.Color = a.pal.Text
+										}
+										l.TextSize = unit.Sp(13.5)
+										return l.Layout(gtx)
+									}),
+									layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										l := material.Caption(a.th, sub)
+										l.Color = a.pal.Muted
+										l.TextSize = unit.Sp(11.5)
+										return l.Layout(gtx)
+									}),
+								)
+							}),
+						)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						btnBg := color.NRGBA{R: 0x2A, G: 0x20, B: 0x10, A: 0xFF}
+						btnBr := color.NRGBA{R: 0x9C, G: 0x70, B: 0x20, A: 0xFF}
+						if a.invBtn.Hovered() {
+							btnBg = color.NRGBA{R: 0x3D, G: 0x2D, B: 0x14, A: 0xFF}
+						}
+						return pillButton(gtx, btnBg, btnBr, unit.Dp(9), &a.invBtn, func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								l := material.Body2(a.th, "Invite Admin")
+								l.Color = color.NRGBA{R: 0xFB, G: 0xBF, B: 0x24, A: 0xFF}
+								l.TextSize = unit.Sp(12.5)
+								return l.Layout(gtx)
+							})
+						})
+					}),
+				)
 			})
 		})
 	})
-	return out
+}
+
+func (a *App) layoutPermsRevokeCard(gtx layout.Context, tgtDev deviceItem, armed bool) layout.Dimensions {
+	bg := color.NRGBA{R: 0x29, G: 0x12, B: 0x18, A: 0xEB}
+	br := color.NRGBA{R: 0x6E, G: 0x25, B: 0x32, A: 0xFF}
+	if a.revokeBtn.Hovered() || armed {
+		bg = color.NRGBA{R: 0x3D, G: 0x16, B: 0x20, A: 0xFF}
+		br = a.pal.Danger
+	}
+	sub := "Remove device from group"
+	if armed && tgtDev.Name != "" {
+		sub = "Click again to remove " + tgtDev.Name
+	}
+	return pillButton(gtx, bg, br, unit.Dp(12), &a.revokeBtn, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		gtx.Constraints.Min.Y = max(gtx.Constraints.Min.Y, gtx.Dp(62))
+		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: unit.Dp(11), Bottom: unit.Dp(11), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return drawNavIcon(gtx, "trash", a.pal.Danger, unit.Dp(20))
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								l := material.Body2(a.th, "Revoke Access")
+								l.Color = a.pal.Danger
+								l.TextSize = unit.Sp(13.5)
+								return l.Layout(gtx)
+							}),
+							layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								l := material.Caption(a.th, sub)
+								l.Color = color.NRGBA{R: 0xCB, G: 0xD5, B: 0xE1, A: 0xD0}
+								l.TextSize = unit.Sp(11.5)
+								return l.Layout(gtx)
+							}),
+						)
+					}),
+				)
+			})
+		})
+	})
+}
+
+func (a *App) layoutPermsInviteOverlay(gtx layout.Context, invOut string, reqs []joinReqRow) layout.Dimensions {
+	paint.FillShape(gtx.Ops, color.NRGBA{R: 0x04, G: 0x07, B: 0x0A, A: 0xB5}, clip.Rect{Max: gtx.Constraints.Max}.Op())
+	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(540))
+		return fillBox(gtx, color.NRGBA{R: 0x10, G: 0x18, B: 0x1F, A: 0xFC}, a.pal.PrimaryBorder, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+			return layout.UniformInset(unit.Dp(20)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				rows := []layout.FlexChild{
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						gtx.Constraints.Min.X = gtx.Constraints.Max.X
+						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+							layout.Rigid(material.Subtitle1(a.th, "Invite & Join Requests").Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return pillButton(gtx, a.pal.Surface2, a.pal.Border, unit.Dp(8), &a.permInviteCloseBtn, func(gtx layout.Context) layout.Dimensions {
+									sz := gtx.Dp(26)
+									gtx.Constraints.Min = image.Pt(sz, sz)
+									return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return drawNavIcon(gtx, "close", a.pal.Muted, unit.Dp(12))
+									})
+								})
+							}),
+						)
+					}),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						if invOut == "" {
+							l := material.Caption(a.th, "Click Invite Admin to generate a one-time join code.")
+							l.Color = a.pal.Muted
+							return l.Layout(gtx)
+						}
+						return fillBox(gtx, a.pal.Sidebar, a.pal.Border, unit.Dp(9), func(gtx layout.Context) layout.Dimensions {
+							return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+									layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+										l := material.Caption(a.th, invOut)
+										l.Color = a.pal.Primary
+										return l.Layout(gtx)
+									}),
+									layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return outlineIconBtn(gtx, a.th, a.pal, &a.permCopyInvBtn, "copy", "Copy", "")
+									}),
+								)
+							})
+						})
+					}),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
+				}
+				if len(reqs) == 0 {
+					rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						l := material.Caption(a.th, "No pending join requests loaded.")
+						l.Color = a.pal.Muted
+						return l.Layout(gtx)
+					}))
+				} else {
+					for i := range reqs {
+						idx := i
+						q := &a.joinReqs[idx]
+						rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return fillBox(gtx, a.pal.Surface2, a.pal.Border, unit.Dp(9), func(gtx layout.Context) layout.Dimensions {
+									return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+											layout.Rigid(material.Body2(a.th, fmt.Sprintf("%s (%s) · %s", q.Info.Name, q.Info.Platform, q.Info.Status)).Layout),
+											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+												if q.Info.Status != "pending" {
+													return layout.Dimensions{}
+												}
+												return actionBtn(gtx, a.th, &q.Approve, "Approve", a.pal.PrimaryDark, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+											}),
+										)
+									})
+								})
+							})
+						}))
+					}
+				}
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+			})
+		})
+	})
 }
 
 type actionPreset struct {
@@ -4422,11 +5153,20 @@ func (a *App) doGrant() {
 	nextM := *a.manifest
 	nextM.Version = a.manifest.Version + 1
 	nextM.PrevHash = hex.EncodeToString(prevSum[:])
+	srcID := a.devices[a.gSrcIdx].ID
+	tgtID := a.devices[a.gTgtIdx].ID
 	rule := core.PermissionRule{
-		Target: a.devices[a.gTgtIdx].ID, Source: a.devices[a.gSrcIdx].ID,
+		Target: tgtID, Source: srcID,
 		Capabilities: caps, RootAliases: roots,
 	}
-	nextM.Permissions = append(append([]core.PermissionRule{}, a.manifest.Permissions...), rule)
+	filtered := make([]core.PermissionRule, 0, len(a.manifest.Permissions)+1)
+	for _, r := range a.manifest.Permissions {
+		if r.Source == srcID && r.Target == tgtID {
+			continue
+		}
+		filtered = append(filtered, r)
+	}
+	nextM.Permissions = append(filtered, rule)
 	pNext, _ := json.Marshal(nextM)
 	sigNext, _ := core.SignManifestPayload(pNext, a.identity.DeviceID, core.AlgEd25519, admPriv)
 	smNext := &core.SignedManifest{Payload: pNext, Signatures: []core.ManifestSignature{sigNext}}
@@ -4437,6 +5177,51 @@ func (a *App) doGrant() {
 	_, _, _ = core.NewManifestStore(filepath.Join(a.dataDir, "manifest.json")).AcceptChain([]*core.SignedManifest{smNext})
 	a.refreshState()
 	a.setBusy(false, "Permissions saved (manifest updated)!")
+}
+
+func (a *App) doRevokeDevice() {
+	if a.gTgtIdx < 0 || a.gTgtIdx >= len(a.devices) {
+		a.setBusy(false, "")
+		return
+	}
+	tgt := a.devices[a.gTgtIdx]
+	if a.identity != nil && tgt.ID == a.identity.DeviceID {
+		a.setBusy(false, "Cannot revoke this active admin device directly.")
+		return
+	}
+	admPriv, err := a.requireAdminKey()
+	if err != nil {
+		a.setBusy(false, err.Error())
+		return
+	}
+	prevSum := sha256.Sum256(a.signedM.Payload)
+	nextM := *a.manifest
+	nextM.Version = a.manifest.Version + 1
+	nextM.PrevHash = hex.EncodeToString(prevSum[:])
+	nextDevs := make([]core.ManifestDevice, 0, len(a.manifest.Devices))
+	for _, d := range a.manifest.Devices {
+		if d.ID != tgt.ID {
+			nextDevs = append(nextDevs, d)
+		}
+	}
+	nextPerms := make([]core.PermissionRule, 0, len(a.manifest.Permissions))
+	for _, r := range a.manifest.Permissions {
+		if r.Source != tgt.ID && r.Target != tgt.ID {
+			nextPerms = append(nextPerms, r)
+		}
+	}
+	nextM.Devices = nextDevs
+	nextM.Permissions = nextPerms
+	pNext, _ := json.Marshal(nextM)
+	sigNext, _ := core.SignManifestPayload(pNext, a.identity.DeviceID, core.AlgEd25519, admPriv)
+	smNext := &core.SignedManifest{Payload: pNext, Signatures: []core.ManifestSignature{sigNext}}
+	if err := core.NewHubClient(a.hubAddr, a.manifest.HubPin).PutManifest(a.manifest.GroupID, smNext, a.identity.DeviceID, core.AlgEd25519, admPriv); err != nil {
+		a.setBusy(false, err.Error())
+		return
+	}
+	_, _, _ = core.NewManifestStore(filepath.Join(a.dataDir, "manifest.json")).AcceptChain([]*core.SignedManifest{smNext})
+	a.refreshState()
+	a.setBusy(false, "Revoked device access for "+tgt.Name+".")
 }
 
 func (a *App) doListFiles() {
