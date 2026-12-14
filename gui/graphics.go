@@ -73,7 +73,7 @@ func cachedImageOp(key cacheKey, build func(w, h int) *image.NRGBA) paint.ImageO
 	op := paint.NewImageOp(img)
 
 	gfxMu.Lock()
-	if len(gfxCache) > 64 {
+	if len(gfxCache) > 512 {
 		gfxCache = make(map[cacheKey]paint.ImageOp)
 	}
 	gfxCache[key] = op
@@ -513,53 +513,7 @@ func drawDeviceHardwareBox(gtx layout.Context, platform string, wDp, hDp int) la
 
 // drawSmallOSGlyph draws the 14dp colored OS badge shown beside the "<Platform> • <Role>" subtitle.
 func drawSmallOSGlyph(gtx layout.Context, platform string) layout.Dimensions {
-	s := float32(gtx.Dp(13))
-	si := int(s)
-	plat := strings.ToLower(platform)
-
-	switch {
-	case strings.Contains(plat, "windows"):
-		col := color.NRGBA{R: 0x38, G: 0xBD, B: 0xF8, A: 0xFF}
-		gap := max(1, int(s*0.12))
-		half := max(2, (si-gap)/2)
-		for row := 0; row < 2; row++ {
-			for c := 0; c < 2; c++ {
-				x0 := c * (half + gap)
-				y0 := row * (half + gap)
-				paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(x0, y0), Max: image.Pt(x0+half, y0+half)}.Op())
-			}
-		}
-	case strings.Contains(plat, "android"):
-		col := color.NRGBA{R: 0x84, G: 0xCC, B: 0x16, A: 0xFF}
-		rr := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.12), int(s*0.26)),
-			Max: image.Pt(int(s*0.88), int(s*0.86)),
-		}, int(s*0.25))
-		paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
-		var ant clip.Path
-		ant.Begin(gtx.Ops)
-		ant.MoveTo(f32.Pt(s*0.32, s*0.30))
-		ant.LineTo(f32.Pt(s*0.20, s*0.10))
-		ant.MoveTo(f32.Pt(s*0.68, s*0.30))
-		ant.LineTo(f32.Pt(s*0.80, s*0.10))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: ant.End(), Width: max(float32(1.2), s*0.10)}.Op())
-	default:
-		// Crisp mini Tux penguin badge matching reference screenshot
-		col := color.NRGBA{R: 0x84, G: 0xCC, B: 0x16, A: 0xFF}
-		rr := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.22), int(s*0.08)),
-			Max: image.Pt(int(s*0.78), int(s*0.86)),
-		}, int(s*0.26))
-		paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
-		belly := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.34), int(s*0.38)),
-			Max: image.Pt(int(s*0.66), int(s*0.78)),
-		}, int(s*0.14))
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 0x0F, G: 0x16, B: 0x1C, A: 0xFF}, belly.Op(gtx.Ops))
-		paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(int(s*0.14), int(s*0.82)), Max: image.Pt(int(s*0.44), si)}.Op())
-		paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(int(s*0.56), int(s*0.82)), Max: image.Pt(int(s*0.86), si)}.Op())
-	}
-	return layout.Dimensions{Size: image.Pt(si, si)}
+	return drawSmallOSGlyphSmooth(gtx, platform)
 }
 
 // togglePill draws a crisp native toggle pill switch (used for Moon/Sun topbar and Light Mode sidebar row).

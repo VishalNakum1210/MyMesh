@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"sync"
 	"time"
 )
@@ -159,4 +160,25 @@ func (lb *limitedBuffer) Write(p []byte) (int, error) {
 	}
 	_, _ = lb.buf.Write(p)
 	return len(p), nil
+}
+
+// DefaultActionDefs returns built-in safe read-only system status actions for the host OS
+// when no custom actions.json file is configured.
+func DefaultActionDefs() []ActionDef {
+	if runtime.GOOS == "windows" {
+		return []ActionDef{
+			{ID: "disk", Argv: []string{"powershell", "-NoProfile", "-Command", "Get-PSDrive -PSProvider FileSystem | Format-Table Name,@{n='Used(GB)';e={[math]::Round($_.Used/1GB,2)}},@{n='Free(GB)';e={[math]::Round($_.Free/1GB,2)}} -AutoSize"}},
+			{ID: "uptime", Argv: []string{"powershell", "-NoProfile", "-Command", "$u=(Get-Date)-(Get-CimInstance Win32_OperatingSystem).LastBootUpTime; \"up {0}d {1}h {2}m\" -f $u.Days,$u.Hours,$u.Minutes"}},
+			{ID: "memory", Argv: []string{"powershell", "-NoProfile", "-Command", "$os=Get-CimInstance Win32_OperatingSystem; $tot=[math]::Round($os.TotalVisibleMemorySize/1MB,2); $free=[math]::Round($os.FreePhysicalMemory/1MB,2); \"Total: {0} GB | Free: {1} GB | Used: {2} GB\" -f $tot,$free,[math]::Round($tot-$free,2)"}},
+			{ID: "status", Argv: []string{"powershell", "-NoProfile", "-Command", "\"OS: \" + [System.Environment]::OSVersion.VersionString + \" | Host: \" + $env:COMPUTERNAME"}},
+			{ID: "ip", Argv: []string{"ipconfig"}},
+		}
+	}
+	return []ActionDef{
+		{ID: "disk", Argv: []string{"df", "-h"}},
+		{ID: "uptime", Argv: []string{"uptime"}},
+		{ID: "memory", Argv: []string{"free", "-m"}},
+		{ID: "status", Argv: []string{"uname", "-a"}},
+		{ID: "ip", Argv: []string{"ip", "-brief", "addr"}},
+	}
 }

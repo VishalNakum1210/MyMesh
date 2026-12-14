@@ -20,6 +20,9 @@ import (
 
 func main() {
 	headless := flag.Bool("headless", false, "run embedded hub + agent without GUI window")
+	allowShell := flag.Bool("allow-shell", false, "allow incoming remote interactive PTY shell sessions")
+	listenAddr := flag.String("listen", ":9443", "QUIC UDP listen address for embedded agent")
+	hubAddr := flag.String("hub", "", "hub host:port override")
 	flag.Parse()
 
 	home, _ := os.UserHomeDir()
@@ -63,7 +66,7 @@ func main() {
 			if _, err := os.Stat(filepath.Join(dataDir, "manifest.json")); err != nil {
 				return
 			}
-			if stop, err := core.StartEmbeddedAgent(ctx, dataDir, "", ":9443", false); err == nil {
+			if stop, err := core.StartEmbeddedAgent(ctx, dataDir, *hubAddr, *listenAddr, *allowShell); err == nil {
 				stopAgent = stop
 			}
 		})
@@ -82,10 +85,10 @@ func main() {
 
 	// 3. Run the native Gio Desktop GUI (~30-60 MB RAM, single standalone binary).
 	go func() {
-		err := gui.Run(dataDir, "", func() {
+		err := gui.Run(dataDir, *hubAddr, func() {
 			// Reset once if not yet started so newly created/joined groups start immediately.
 			if stopAgent == nil {
-				if stop, err := core.StartEmbeddedAgent(ctx, dataDir, "", ":9443", false); err == nil {
+				if stop, err := core.StartEmbeddedAgent(ctx, dataDir, *hubAddr, *listenAddr, *allowShell); err == nil {
 					stopAgent = stop
 				}
 			}

@@ -6,7 +6,7 @@ import (
 	"math"
 	"time"
 
-	"gioui.org/f32"
+	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -49,7 +49,7 @@ type Palette struct {
 var DarkPalette = Palette{
 	Dark:          true,
 	Bg:            color.NRGBA{R: 0x07, G: 0x0C, B: 0x10, A: 0xFF},
-	Sidebar:       color.NRGBA{R: 0x0A, G: 0x0F, B: 0x14, A: 0xCE},
+	Sidebar:       color.NRGBA{R: 0x06, G: 0x0D, B: 0x10, A: 0xE6},
 	SidebarActive: color.NRGBA{R: 0x13, G: 0x52, B: 0x3D, A: 0xFF},
 	SidebarCard:   color.NRGBA{R: 0x0C, G: 0x28, B: 0x20, A: 0xDE},
 	SidebarBorder: color.NRGBA{R: 0x1E, G: 0x55, B: 0x42, A: 0xFF},
@@ -253,29 +253,37 @@ func sidebarNavButton(gtx layout.Context, th *material.Theme, p Palette, btn *wi
 	iconCol := p.SidebarMuted
 	if active {
 		fg = p.SidebarText
-		iconCol = p.SidebarText
+		iconCol = p.Primary
 	} else if btn.Hovered() {
 		fg = p.SidebarText
 		iconCol = p.SidebarText
 	}
-	return layout.Inset{Bottom: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	return layout.Inset{Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Stack{}.Layout(gtx,
 			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 				sz := gtx.Constraints.Min
 				if active && sz.X > 0 && sz.Y > 0 {
-					// Smooth emerald left-to-right active gradient pill + radiant left emerald bar.
-					pillOp := cachedImageOp(cacheKey{kind: "nav_active", w: sz.X, h: sz.Y}, func(cw, ch int) *image.NRGBA {
+					pillOp := cachedImageOp(cacheKey{kind: "nav_active_v2", w: sz.X, h: sz.Y}, func(cw, ch int) *image.NRGBA {
 						img := image.NewNRGBA(image.Rect(0, 0, cw, ch))
-						rad := float64(gtx.Dp(9))
+						rad := float64(gtx.Dp(10))
 						for y := 0; y < ch; y++ {
 							for x := 0; x < cw; x++ {
 								d := rrectSDF(float64(x)+0.5, float64(y)+0.5, 0, 0, float64(cw), float64(ch), rad)
 								if d <= 0 {
 									t := float64(x) / float64(cw)
-									alpha := uint8(175.0 * (1.0 - 0.65*t))
-									blendPixel(img, x, y, color.NRGBA{R: 24, G: 96, B: 70, A: alpha})
-									if d > -1.0 {
-										blendPixel(img, x, y, color.NRGBA{R: 48, G: 168, B: 122, A: uint8(120.0 * (1.0 - t))})
+									c := mixNRGBA(
+										color.NRGBA{R: 16, G: 68, B: 50, A: 215},
+										color.NRGBA{R: 11, G: 34, B: 28, A: 140},
+										t,
+									)
+									blendPixel(img, x, y, c)
+									if d > -1.15 {
+										borderC := mixNRGBA(
+											color.NRGBA{R: 52, G: 211, B: 153, A: 165},
+											color.NRGBA{R: 30, G: 85, B: 66, A: 90},
+											t,
+										)
+										blendPixel(img, x, y, borderC)
 									}
 								}
 							}
@@ -286,21 +294,23 @@ func sidebarNavButton(gtx layout.Context, th *material.Theme, p Palette, btn *wi
 					pillOp.Add(gtx.Ops)
 					paint.PaintOp{}.Add(gtx.Ops)
 
+					barPad := gtx.Dp(6)
 					bar := clip.UniformRRect(image.Rectangle{
-						Min: image.Pt(0, 0),
-						Max: image.Pt(gtx.Dp(4), sz.Y),
+						Min: image.Pt(gtx.Dp(2), barPad),
+						Max: image.Pt(gtx.Dp(5), max(barPad+4, sz.Y-barPad)),
 					}, gtx.Dp(2))
 					paint.FillShape(gtx.Ops, p.Primary, bar.Op(gtx.Ops))
 				} else if btn.Hovered() {
-					rr := clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(9))
-					paint.FillShape(gtx.Ops, color.NRGBA{R: 0x1A, G: 0x26, B: 0x2D, A: 0xC0}, rr.Op(gtx.Ops))
+					rr := clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(10))
+					paint.FillShape(gtx.Ops, color.NRGBA{R: 0x13, G: 0x24, B: 0x29, A: 0xCC}, rr.Op(gtx.Ops))
+					paint.FillShape(gtx.Ops, color.NRGBA{R: 0x22, G: 0x3C, B: 0x42, A: 0xB0}, clip.Stroke{Path: rr.Path(gtx.Ops), Width: 1.0}.Op())
 				}
 				return layout.Dimensions{Size: sz}
 			}),
 			layout.Stacked(func(gtx layout.Context) layout.Dimensions {
 				return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return layout.Inset{Top: unit.Dp(9), Bottom: unit.Dp(9), Left: unit.Dp(16), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: unit.Dp(9.5), Bottom: unit.Dp(9.5), Left: unit.Dp(15), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								k := iconKind
@@ -311,13 +321,20 @@ func sidebarNavButton(gtx layout.Context, th *material.Theme, p Palette, btn *wi
 								} else if k == "actions" && active {
 									k = "actions_filled"
 								}
-								return drawNavIcon(gtx, k, iconCol, unit.Dp(16))
+								sz := gtx.Dp(20)
+								gtx.Constraints.Min = image.Pt(sz, sz)
+								return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return drawNavIcon(gtx, k, iconCol, unit.Dp(15))
+								})
 							}),
 							layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								l := material.Body2(th, text)
 								l.Color = fg
 								l.TextSize = unit.Sp(13.5)
+								if active {
+									l.Font.Weight = font.SemiBold
+								}
 								return l.Layout(gtx)
 							}),
 						)
@@ -396,600 +413,18 @@ func drawMeshLogo(gtx layout.Context, col color.NRGBA, size unit.Dp) layout.Dime
 	return layout.Dimensions{Size: image.Pt(si, si)}
 }
 
-// drawNavIcon draws crisp vector icons for sidebar, headers, cards, and quick actions.
+// drawNavIcon draws smooth, anti-aliased SDF icons for sidebar, headers, cards, and quick actions.
 func drawNavIcon(gtx layout.Context, kind string, col color.NRGBA, size unit.Dp) layout.Dimensions {
-	s := float32(gtx.Dp(size))
-	sw := max(float32(1.4), s*0.092)
-
-	switch kind {
-	case "home":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.50, s*0.12))
-		p.LineTo(f32.Pt(s*0.88, s*0.44))
-		p.LineTo(f32.Pt(s*0.80, s*0.44))
-		p.LineTo(f32.Pt(s*0.80, s*0.86))
-		p.LineTo(f32.Pt(s*0.60, s*0.86))
-		p.LineTo(f32.Pt(s*0.60, s*0.58))
-		p.LineTo(f32.Pt(s*0.40, s*0.58))
-		p.LineTo(f32.Pt(s*0.40, s*0.86))
-		p.LineTo(f32.Pt(s*0.20, s*0.86))
-		p.LineTo(f32.Pt(s*0.20, s*0.44))
-		p.LineTo(f32.Pt(s*0.12, s*0.44))
-		p.Close()
-		paint.FillShape(gtx.Ops, col, clip.Outline{Path: p.End()}.Op())
-	case "home_outline":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.50, s*0.14))
-		p.LineTo(f32.Pt(s*0.86, s*0.44))
-		p.LineTo(f32.Pt(s*0.78, s*0.44))
-		p.LineTo(f32.Pt(s*0.78, s*0.85))
-		p.LineTo(f32.Pt(s*0.59, s*0.85))
-		p.LineTo(f32.Pt(s*0.59, s*0.58))
-		p.LineTo(f32.Pt(s*0.41, s*0.58))
-		p.LineTo(f32.Pt(s*0.41, s*0.85))
-		p.LineTo(f32.Pt(s*0.22, s*0.85))
-		p.LineTo(f32.Pt(s*0.22, s*0.44))
-		p.LineTo(f32.Pt(s*0.14, s*0.44))
-		p.Close()
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "files":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.12, s*0.22))
-		p.LineTo(f32.Pt(s*0.42, s*0.22))
-		p.LineTo(f32.Pt(s*0.50, s*0.32))
-		p.LineTo(f32.Pt(s*0.88, s*0.32))
-		p.LineTo(f32.Pt(s*0.88, s*0.80))
-		p.LineTo(f32.Pt(s*0.12, s*0.80))
-		p.Close()
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "files_filled":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.12, s*0.20))
-		p.LineTo(f32.Pt(s*0.42, s*0.20))
-		p.LineTo(f32.Pt(s*0.50, s*0.30))
-		p.LineTo(f32.Pt(s*0.88, s*0.30))
-		p.LineTo(f32.Pt(s*0.88, s*0.82))
-		p.LineTo(f32.Pt(s*0.12, s*0.82))
-		p.Close()
-		paint.FillShape(gtx.Ops, col, clip.Outline{Path: p.End()}.Op())
-	case "actions_filled":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.58, s*0.08))
-		p.LineTo(f32.Pt(s*0.20, s*0.54))
-		p.LineTo(f32.Pt(s*0.48, s*0.54))
-		p.LineTo(f32.Pt(s*0.40, s*0.92))
-		p.LineTo(f32.Pt(s*0.80, s*0.44))
-		p.LineTo(f32.Pt(s*0.52, s*0.44))
-		p.Close()
-		paint.FillShape(gtx.Ops, col, clip.Outline{Path: p.End()}.Op())
-	case "actions":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.56, s*0.10))
-		p.LineTo(f32.Pt(s*0.22, s*0.54))
-		p.LineTo(f32.Pt(s*0.50, s*0.54))
-		p.LineTo(f32.Pt(s*0.42, s*0.90))
-		p.LineTo(f32.Pt(s*0.78, s*0.44))
-		p.LineTo(f32.Pt(s*0.50, s*0.44))
-		p.Close()
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "terminal":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.18, s*0.28))
-		p.LineTo(f32.Pt(s*0.44, s*0.50))
-		p.LineTo(f32.Pt(s*0.18, s*0.72))
-		p.MoveTo(f32.Pt(s*0.50, s*0.74))
-		p.LineTo(f32.Pt(s*0.82, s*0.74))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "terminal_box":
-		rr := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.10), int(s*0.16)),
-			Max: image.Pt(int(s*0.90), int(s*0.84)),
-		}, int(s*0.14))
-		paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.26, s*0.36))
-		p.LineTo(f32.Pt(s*0.45, s*0.50))
-		p.LineTo(f32.Pt(s*0.26, s*0.64))
-		p.MoveTo(f32.Pt(s*0.52, s*0.64))
-		p.LineTo(f32.Pt(s*0.74, s*0.64))
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 255, G: 255, B: 255, A: 255}, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "shield":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.50, s*0.10))
-		p.LineTo(f32.Pt(s*0.84, s*0.24))
-		p.LineTo(f32.Pt(s*0.84, s*0.52))
-		p.QuadTo(f32.Pt(s*0.84, s*0.78), f32.Pt(s*0.50, s*0.90))
-		p.QuadTo(f32.Pt(s*0.16, s*0.78), f32.Pt(s*0.16, s*0.52))
-		p.LineTo(f32.Pt(s*0.16, s*0.24))
-		p.Close()
-		paint.FillShape(gtx.Ops, col, clip.Outline{Path: p.End()}.Op())
-		var chk clip.Path
-		chk.Begin(gtx.Ops)
-		chk.MoveTo(f32.Pt(s*0.35, s*0.51))
-		chk.LineTo(f32.Pt(s*0.46, s*0.62))
-		chk.LineTo(f32.Pt(s*0.66, s*0.40))
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 12, G: 24, B: 20, A: 255}, clip.Stroke{Path: chk.End(), Width: sw * 1.1}.Op())
-	case "audit":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.22, s*0.14))
-		p.LineTo(f32.Pt(s*0.64, s*0.14))
-		p.LineTo(f32.Pt(s*0.78, s*0.28))
-		p.LineTo(f32.Pt(s*0.78, s*0.86))
-		p.LineTo(f32.Pt(s*0.22, s*0.86))
-		p.Close()
-		p.MoveTo(f32.Pt(s*0.34, s*0.46))
-		p.LineTo(f32.Pt(s*0.66, s*0.46))
-		p.MoveTo(f32.Pt(s*0.34, s*0.64))
-		p.LineTo(f32.Pt(s*0.66, s*0.64))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "settings":
-		rr := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.24), int(s*0.24)),
-			Max: image.Pt(int(s*0.76), int(s*0.76)),
-		}, int(s*0.26))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: rr.Path(gtx.Ops), Width: sw * 1.35}.Op())
-		dot := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.42), int(s*0.42)),
-			Max: image.Pt(int(s*0.58), int(s*0.58)),
-		}, int(s*0.08))
-		paint.FillShape(gtx.Ops, col, dot.Op(gtx.Ops))
-	case "info":
-		rr := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.14), int(s*0.14)),
-			Max: image.Pt(int(s*0.86), int(s*0.86)),
-		}, int(s*0.36))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: rr.Path(gtx.Ops), Width: sw}.Op())
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.50, s*0.44))
-		p.LineTo(f32.Pt(s*0.50, s*0.70))
-		p.MoveTo(f32.Pt(s*0.50, s*0.30))
-		p.LineTo(f32.Pt(s*0.50, s*0.34))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw * 1.2}.Op())
-	case "sun":
-		dot := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.32), int(s*0.32)),
-			Max: image.Pt(int(s*0.68), int(s*0.68)),
-		}, int(s*0.18))
-		paint.FillShape(gtx.Ops, col, dot.Op(gtx.Ops))
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.50, s*0.10))
-		p.LineTo(f32.Pt(s*0.50, s*0.22))
-		p.MoveTo(f32.Pt(s*0.50, s*0.78))
-		p.LineTo(f32.Pt(s*0.50, s*0.90))
-		p.MoveTo(f32.Pt(s*0.10, s*0.50))
-		p.LineTo(f32.Pt(s*0.22, s*0.50))
-		p.MoveTo(f32.Pt(s*0.78, s*0.50))
-		p.LineTo(f32.Pt(s*0.90, s*0.50))
-		p.MoveTo(f32.Pt(s*0.22, s*0.22))
-		p.LineTo(f32.Pt(s*0.30, s*0.30))
-		p.MoveTo(f32.Pt(s*0.70, s*0.70))
-		p.LineTo(f32.Pt(s*0.78, s*0.78))
-		p.MoveTo(f32.Pt(s*0.78, s*0.22))
-		p.LineTo(f32.Pt(s*0.70, s*0.30))
-		p.MoveTo(f32.Pt(s*0.30, s*0.70))
-		p.LineTo(f32.Pt(s*0.22, s*0.78))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "moon":
-		si := int(s)
-		moonOp := cachedImageOp(cacheKey{kind: "moon_crescent", w: si, h: si, flag: col.R > 128}, func(cw, ch int) *image.NRGBA {
-			img := image.NewNRGBA(image.Rect(0, 0, cw, ch))
-			fw, fh := float64(cw), float64(ch)
-			cx, cy, rOuter := fw*0.48, fh*0.50, fw*0.38
-			cutX, cutY, rCut := fw*0.64, fh*0.38, fw*0.32
-			for y := 0; y < ch; y++ {
-				for x := 0; x < cw; x++ {
-					fx, fy := float64(x)+0.5, float64(y)+0.5
-					d1 := math.Hypot(fx-cx, fy-cy) - rOuter
-					d2 := math.Hypot(fx-cutX, fy-cutY) - rCut
-					// Crescent SDF = max(d1, -d2)
-					d := max(d1, -d2)
-					if d < 0.7 {
-						cov := 1.0
-						if d > -0.7 {
-							cov = (0.7 - d) / 1.4
-						}
-						cc := col
-						cc.A = uint8(float64(col.A) * cov)
-						img.SetNRGBA(x, y, cc)
-					}
-				}
-			}
-			return img
-		})
-		defer clip.Rect{Max: image.Pt(si, si)}.Push(gtx.Ops).Pop()
-		moonOp.Add(gtx.Ops)
-		paint.PaintOp{}.Add(gtx.Ops)
-	case "copy":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		// Front rect
-		p.MoveTo(f32.Pt(s*0.34, s*0.34))
-		p.LineTo(f32.Pt(s*0.84, s*0.34))
-		p.LineTo(f32.Pt(s*0.84, s*0.86))
-		p.LineTo(f32.Pt(s*0.34, s*0.86))
-		p.Close()
-		// Back overlapping corner
-		p.MoveTo(f32.Pt(s*0.18, s*0.66))
-		p.LineTo(f32.Pt(s*0.18, s*0.16))
-		p.LineTo(f32.Pt(s*0.66, s*0.16))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "monitor":
-		rr := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.10), int(s*0.16)),
-			Max: image.Pt(int(s*0.90), int(s*0.72)),
-		}, int(s*0.08))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: rr.Path(gtx.Ops), Width: sw}.Op())
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.50, s*0.72))
-		p.LineTo(f32.Pt(s*0.50, s*0.86))
-		p.MoveTo(f32.Pt(s*0.30, s*0.86))
-		p.LineTo(f32.Pt(s*0.70, s*0.86))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "clock":
-		rr := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.12), int(s*0.12)),
-			Max: image.Pt(int(s*0.88), int(s*0.88)),
-		}, int(s*0.38))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: rr.Path(gtx.Ops), Width: sw}.Op())
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.50, s*0.30))
-		p.LineTo(f32.Pt(s*0.50, s*0.52))
-		p.LineTo(f32.Pt(s*0.68, s*0.62))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "upload":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.50, s*0.76))
-		p.LineTo(f32.Pt(s*0.50, s*0.24))
-		p.MoveTo(f32.Pt(s*0.28, s*0.44))
-		p.LineTo(f32.Pt(s*0.50, s*0.22))
-		p.LineTo(f32.Pt(s*0.72, s*0.44))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "download":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.50, s*0.22))
-		p.LineTo(f32.Pt(s*0.50, s*0.74))
-		p.MoveTo(f32.Pt(s*0.28, s*0.54))
-		p.LineTo(f32.Pt(s*0.50, s*0.76))
-		p.LineTo(f32.Pt(s*0.72, s*0.54))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "play":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.28, s*0.20))
-		p.LineTo(f32.Pt(s*0.78, s*0.50))
-		p.LineTo(f32.Pt(s*0.28, s*0.80))
-		p.Close()
-		paint.FillShape(gtx.Ops, col, clip.Outline{Path: p.End()}.Op())
-	case "dots":
-		r := max(1, int(s*0.10))
-		for _, fx := range []float32{0.22, 0.50, 0.78} {
-			cx, cy := int(s*fx), int(s*0.50)
-			rr := clip.UniformRRect(image.Rectangle{
-				Min: image.Pt(cx-r, cy-r),
-				Max: image.Pt(cx+r, cy+r),
-			}, r)
-			paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
-		}
-	case "arrow_right":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.16, s*0.50))
-		p.LineTo(f32.Pt(s*0.80, s*0.50))
-		p.MoveTo(f32.Pt(s*0.56, s*0.24))
-		p.LineTo(f32.Pt(s*0.82, s*0.50))
-		p.LineTo(f32.Pt(s*0.56, s*0.76))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "arrow_left":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.84, s*0.50))
-		p.LineTo(f32.Pt(s*0.20, s*0.50))
-		p.MoveTo(f32.Pt(s*0.44, s*0.24))
-		p.LineTo(f32.Pt(s*0.18, s*0.50))
-		p.LineTo(f32.Pt(s*0.44, s*0.76))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "refresh":
-		// Crisp double-arc refresh loop with directional arrowheads
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		cx, cy, r := s*0.50, s*0.50, s*0.32
-		// Top arc: 205 deg -> 25 deg
-		for deg := 205.0; deg <= 345.0; deg += 15.0 {
-			rad := deg * math.Pi / 180.0
-			pt := f32.Pt(cx+r*float32(math.Cos(rad)), cy+r*float32(math.Sin(rad)))
-			if deg == 205.0 {
-				p.MoveTo(pt)
-			} else {
-				p.LineTo(pt)
-			}
-		}
-		// Bottom arc: 25 deg -> 165 deg
-		for deg := 25.0; deg <= 165.0; deg += 15.0 {
-			rad := deg * math.Pi / 180.0
-			pt := f32.Pt(cx+r*float32(math.Cos(rad)), cy+r*float32(math.Sin(rad)))
-			if deg == 25.0 {
-				p.MoveTo(pt)
-			} else {
-				p.LineTo(pt)
-			}
-		}
-		// Arrowhead on top-right
-		p.MoveTo(f32.Pt(s*0.72, s*0.22))
-		p.LineTo(f32.Pt(s*0.82, s*0.40))
-		p.LineTo(f32.Pt(s*0.64, s*0.42))
-		// Arrowhead on bottom-left
-		p.MoveTo(f32.Pt(s*0.28, s*0.78))
-		p.LineTo(f32.Pt(s*0.18, s*0.60))
-		p.LineTo(f32.Pt(s*0.36, s*0.58))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "files_outline_emerald":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.12, s*0.22))
-		p.LineTo(f32.Pt(s*0.44, s*0.22))
-		p.LineTo(f32.Pt(s*0.52, s*0.34))
-		p.LineTo(f32.Pt(s*0.88, s*0.34))
-		p.LineTo(f32.Pt(s*0.88, s*0.80))
-		p.LineTo(f32.Pt(s*0.12, s*0.80))
-		p.Close()
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: max(float32(2.2), s*0.10)}.Op())
-	case "chevron_right":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.36, s*0.22))
-		p.LineTo(f32.Pt(s*0.68, s*0.50))
-		p.LineTo(f32.Pt(s*0.36, s*0.78))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "sort_chevrons":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.28, s*0.38))
-		p.LineTo(f32.Pt(s*0.50, s*0.18))
-		p.LineTo(f32.Pt(s*0.72, s*0.38))
-		p.MoveTo(f32.Pt(s*0.28, s*0.62))
-		p.LineTo(f32.Pt(s*0.50, s*0.82))
-		p.LineTo(f32.Pt(s*0.72, s*0.62))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: max(float32(1.2), sw*0.85)}.Op())
-	case "doc_outline":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.24, s*0.14))
-		p.LineTo(f32.Pt(s*0.62, s*0.14))
-		p.LineTo(f32.Pt(s*0.78, s*0.30))
-		p.LineTo(f32.Pt(s*0.78, s*0.86))
-		p.LineTo(f32.Pt(s*0.24, s*0.86))
-		p.Close()
-		p.MoveTo(f32.Pt(s*0.38, s*0.48))
-		p.LineTo(f32.Pt(s*0.64, s*0.48))
-		p.MoveTo(f32.Pt(s*0.38, s*0.65))
-		p.LineTo(f32.Pt(s*0.64, s*0.65))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "doc_file":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.22, s*0.12))
-		p.LineTo(f32.Pt(s*0.62, s*0.12))
-		p.LineTo(f32.Pt(s*0.80, s*0.30))
-		p.LineTo(f32.Pt(s*0.80, s*0.88))
-		p.LineTo(f32.Pt(s*0.22, s*0.88))
-		p.Close()
-		paint.FillShape(gtx.Ops, col, clip.Outline{Path: p.End()}.Op())
-		var lines clip.Path
-		lines.Begin(gtx.Ops)
-		lines.MoveTo(f32.Pt(s*0.36, s*0.48))
-		lines.LineTo(f32.Pt(s*0.66, s*0.48))
-		lines.MoveTo(f32.Pt(s*0.36, s*0.66))
-		lines.LineTo(f32.Pt(s*0.60, s*0.66))
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 15, G: 22, B: 28, A: 210}, clip.Stroke{Path: lines.End(), Width: max(float32(1.2), s*0.08)}.Op())
-	case "check":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.22, s*0.52))
-		p.LineTo(f32.Pt(s*0.42, s*0.72))
-		p.LineTo(f32.Pt(s*0.78, s*0.30))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: max(float32(1.8), sw*1.1)}.Op())
-	case "close":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.26, s*0.26))
-		p.LineTo(f32.Pt(s*0.74, s*0.74))
-		p.MoveTo(f32.Pt(s*0.74, s*0.26))
-		p.LineTo(f32.Pt(s*0.26, s*0.74))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "chevron_down":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.22, s*0.36))
-		p.LineTo(f32.Pt(s*0.50, s*0.66))
-		p.LineTo(f32.Pt(s*0.78, s*0.36))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "grid_4":
-		half := int(s * 0.36)
-		gap := int(s * 0.14)
-		off := int(s * 0.08)
-		r := max(1, int(s*0.08))
-		for row := 0; row < 2; row++ {
-			for c := 0; c < 2; c++ {
-				x0 := off + c*(half+gap)
-				y0 := off + row*(half+gap)
-				rr := clip.UniformRRect(image.Rectangle{
-					Min: image.Pt(x0, y0),
-					Max: image.Pt(x0+half, y0+half),
-				}, r)
-				paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
-			}
-		}
-	case "disk_stack":
-		// Crisp cylinder database stack (top oval cap + 2 curved layers)
-		topCap := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.18), int(s*0.14)),
-			Max: image.Pt(int(s*0.82), int(s*0.36)),
-		}, int(s*0.11))
-		paint.FillShape(gtx.Ops, col, topCap.Op(gtx.Ops))
-		for i := 0; i < 2; i++ {
-			y0 := int(s * (0.42 + float32(i)*0.22))
-			y1 := y0 + int(s*0.16)
-			band := clip.UniformRRect(image.Rectangle{
-				Min: image.Pt(int(s*0.18), y0),
-				Max: image.Pt(int(s*0.82), y1),
-			}, int(s*0.07))
-			paint.FillShape(gtx.Ops, col, band.Op(gtx.Ops))
-		}
-	case "broom":
-		// Angled handle + collar + wide flared broom head
-		var handle clip.Path
-		handle.Begin(gtx.Ops)
-		handle.MoveTo(f32.Pt(s*0.76, s*0.14))
-		handle.LineTo(f32.Pt(s*0.52, s*0.44))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: handle.End(), Width: max(float32(2.0), sw*1.25)}.Op())
-		var collar clip.Path
-		collar.Begin(gtx.Ops)
-		collar.MoveTo(f32.Pt(s*0.36, s*0.38))
-		collar.LineTo(f32.Pt(s*0.66, s*0.50))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: collar.End(), Width: max(float32(2.4), sw*1.5)}.Op())
-		var head clip.Path
-		head.Begin(gtx.Ops)
-		head.MoveTo(f32.Pt(s*0.35, s*0.44))
-		head.LineTo(f32.Pt(s*0.63, s*0.55))
-		head.LineTo(f32.Pt(s*0.54, s*0.84))
-		head.LineTo(f32.Pt(s*0.16, s*0.72))
-		head.Close()
-		paint.FillShape(gtx.Ops, col, clip.Outline{Path: head.End()}.Op())
-	case "logout":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		// Door frame on left
-		p.MoveTo(f32.Pt(s*0.52, s*0.18))
-		p.LineTo(f32.Pt(s*0.20, s*0.18))
-		p.LineTo(f32.Pt(s*0.20, s*0.82))
-		p.LineTo(f32.Pt(s*0.52, s*0.82))
-		// Arrow pointing right out
-		p.MoveTo(f32.Pt(s*0.42, s*0.50))
-		p.LineTo(f32.Pt(s*0.86, s*0.50))
-		p.MoveTo(f32.Pt(s*0.66, s*0.30))
-		p.LineTo(f32.Pt(s*0.86, s*0.50))
-		p.LineTo(f32.Pt(s*0.66, s*0.70))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "fullscreen":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		// Top-left bracket
-		p.MoveTo(f32.Pt(s*0.14, s*0.36))
-		p.LineTo(f32.Pt(s*0.14, s*0.14))
-		p.LineTo(f32.Pt(s*0.36, s*0.14))
-		// Top-right bracket
-		p.MoveTo(f32.Pt(s*0.64, s*0.14))
-		p.LineTo(f32.Pt(s*0.86, s*0.14))
-		p.LineTo(f32.Pt(s*0.86, s*0.36))
-		// Bottom-right bracket
-		p.MoveTo(f32.Pt(s*0.86, s*0.64))
-		p.LineTo(f32.Pt(s*0.86, s*0.86))
-		p.LineTo(f32.Pt(s*0.64, s*0.86))
-		// Bottom-left bracket
-		p.MoveTo(f32.Pt(s*0.36, s*0.86))
-		p.LineTo(f32.Pt(s*0.14, s*0.86))
-		p.LineTo(f32.Pt(s*0.14, s*0.64))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "lock", "lock_open":
-		// Rounded body
-		body := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.20), int(s*0.44)),
-			Max: image.Pt(int(s*0.80), int(s*0.88)),
-		}, int(s*0.10))
-		paint.FillShape(gtx.Ops, col, body.Op(gtx.Ops))
-		// Keyhole
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 10, G: 24, B: 18, A: 230}, clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.44), int(s*0.58)),
-			Max: image.Pt(int(s*0.56), int(s*0.74)),
-		}, int(s*0.05)).Op(gtx.Ops))
-		// Shackle
-		var sh clip.Path
-		sh.Begin(gtx.Ops)
-		if kind == "lock" {
-			sh.MoveTo(f32.Pt(s*0.32, s*0.44))
-			sh.LineTo(f32.Pt(s*0.32, s*0.28))
-			sh.QuadTo(f32.Pt(s*0.50, s*0.10), f32.Pt(s*0.68, s*0.28))
-			sh.LineTo(f32.Pt(s*0.68, s*0.44))
-		} else {
-			sh.MoveTo(f32.Pt(s*0.32, s*0.44))
-			sh.LineTo(f32.Pt(s*0.32, s*0.26))
-			sh.QuadTo(f32.Pt(s*0.50, s*0.08), f32.Pt(s*0.68, s*0.26))
-		}
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: sh.End(), Width: max(float32(1.8), sw*1.1)}.Op())
-	case "swap_arrows":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		// Top arrow right ->
-		p.MoveTo(f32.Pt(s*0.16, s*0.34))
-		p.LineTo(f32.Pt(s*0.82, s*0.34))
-		p.MoveTo(f32.Pt(s*0.64, s*0.18))
-		p.LineTo(f32.Pt(s*0.84, s*0.34))
-		p.LineTo(f32.Pt(s*0.64, s*0.50))
-		// Bottom arrow <- left
-		p.MoveTo(f32.Pt(s*0.84, s*0.68))
-		p.LineTo(f32.Pt(s*0.18, s*0.68))
-		p.MoveTo(f32.Pt(s*0.36, s*0.52))
-		p.LineTo(f32.Pt(s*0.16, s*0.68))
-		p.LineTo(f32.Pt(s*0.36, s*0.84))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	case "alert_circle":
-		rr := clip.UniformRRect(image.Rectangle{
-			Min: image.Pt(int(s*0.10), int(s*0.10)),
-			Max: image.Pt(int(s*0.90), int(s*0.90)),
-		}, int(s*0.40))
-		paint.FillShape(gtx.Ops, col, rr.Op(gtx.Ops))
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		p.MoveTo(f32.Pt(s*0.50, s*0.28))
-		p.LineTo(f32.Pt(s*0.50, s*0.56))
-		p.MoveTo(f32.Pt(s*0.50, s*0.68))
-		p.LineTo(f32.Pt(s*0.50, s*0.74))
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 20, G: 18, B: 12, A: 245}, clip.Stroke{Path: p.End(), Width: max(float32(2.0), sw*1.2)}.Op())
-	case "trash":
-		var p clip.Path
-		p.Begin(gtx.Ops)
-		// Lid
-		p.MoveTo(f32.Pt(s*0.18, s*0.28))
-		p.LineTo(f32.Pt(s*0.82, s*0.28))
-		p.MoveTo(f32.Pt(s*0.38, s*0.28))
-		p.LineTo(f32.Pt(s*0.38, s*0.16))
-		p.LineTo(f32.Pt(s*0.62, s*0.16))
-		p.LineTo(f32.Pt(s*0.62, s*0.28))
-		// Bin body
-		p.MoveTo(f32.Pt(s*0.26, s*0.32))
-		p.LineTo(f32.Pt(s*0.32, s*0.86))
-		p.LineTo(f32.Pt(s*0.68, s*0.86))
-		p.LineTo(f32.Pt(s*0.74, s*0.32))
-		// Inner slats
-		p.MoveTo(f32.Pt(s*0.44, s*0.44))
-		p.LineTo(f32.Pt(s*0.44, s*0.74))
-		p.MoveTo(f32.Pt(s*0.56, s*0.44))
-		p.LineTo(f32.Pt(s*0.56, s*0.74))
-		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: p.End(), Width: sw}.Op())
-	}
-	return layout.Dimensions{Size: image.Pt(int(s), int(s))}
+	return drawSmoothNavIcon(gtx, kind, col, size)
 }
 
 func emeraldCheckBox(gtx layout.Context, p Palette, b *widget.Bool) layout.Dimensions {
 	return b.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		sz := gtx.Dp(18)
 		bg := color.NRGBA{R: 0x0B, G: 0x11, B: 0x15, A: 0xFF}
+		if !p.Dark {
+			bg = p.Surface2
+		}
 		br := p.Border
 		if b.Value {
 			bg = p.PrimaryDark

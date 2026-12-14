@@ -72,7 +72,11 @@ func StartEmbeddedAgent(ctx context.Context, dataDir, hubAddr, listenAddr string
 
 	var actionDefs []ActionDef
 	if b, err := os.ReadFile(filepath.Join(dataDir, "actions.json")); err == nil {
-		_ = json.Unmarshal(b, &actionDefs)
+		if err := json.Unmarshal(b, &actionDefs); err != nil {
+			return nil, err
+		}
+	} else if os.IsNotExist(err) {
+		actionDefs = DefaultActionDefs()
 	}
 	ar, err := NewActionRunner(id.DeviceID, m, actionDefs, al)
 	if err != nil {

@@ -274,6 +274,8 @@ func cmdRun(args []string) error {
 		if err := json.Unmarshal(b, &actionDefs); err != nil {
 			return err
 		}
+	} else {
+		actionDefs = core.DefaultActionDefs()
 	}
 	ar, err := core.NewActionRunner(id.DeviceID, m, actionDefs, al)
 	if err != nil {

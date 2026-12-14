@@ -162,3 +162,21 @@ func TestResumableChunkedUploadOverwriteAndLimits(t *testing.T) {
 	}
 	_ = hex.EncodeToString(nil)
 }
+
+func TestDefaultActionDefs(t *testing.T) {
+	defs := DefaultActionDefs()
+	want := map[string]bool{"disk": false, "uptime": false, "memory": false, "status": false, "ip": false}
+	for _, d := range defs {
+		if _, ok := want[d.ID]; ok {
+			want[d.ID] = true
+		}
+	}
+	for k, seen := range want {
+		if !seen {
+			t.Fatalf("missing default action %q", k)
+		}
+	}
+	if _, err := NewActionRunner("self", &Manifest{}, defs, nil); err != nil {
+		t.Fatalf("NewActionRunner(DefaultActionDefs): %v", err)
+	}
+}
